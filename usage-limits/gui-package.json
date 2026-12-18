@@ -1,0 +1,8 @@
+{
+  "name": "opencode-usage-limits",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./gui-experimental": "./gui/plugin.toml"
+  }
+}

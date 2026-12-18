@@ -1,0 +1,42 @@
+#!/usr/bin/env bun
+// Stands in for `agy acp`: its first prompt asks for a permission, and like agy it refuses any prompt that
+// arrives before the answer. Each accepted prompt's result lists what the process has seen so far.
+const seen: string[] = []
+let waiting = false
+const send = (message: object) => process.stdout.write(`${JSON.stringify(message)}\n`)
+
+for await (const line of console) {
+  const message = JSON.parse(line)
+  if (message.method !== "session/prompt") {
+    waiting = false
+    seen.push("answer")
+    continue
+  }
+  const text = message.params.prompt[0].text
+  if (waiting) {
+    seen.push(`refused ${text}`)
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: {
+        code: -32603,
+        message:
+          "Can't add this prompt to session s: the running prompt is waiting for a permission or question answer; answer it or send session/cancel, then send this prompt again",
+      },
+    })
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s", update: { sessionUpdate: "refused" } } })
+    continue
+  }
+  seen.push(`took ${text}`)
+  if (seen.length > 1) {
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn", seen } })
+    continue
+  }
+  waiting = true
+  send({
+    jsonrpc: "2.0",
+    id: "permission",
+    method: "session/request_permission",
+    params: { sessionId: "s", options: [{ optionId: "allow", kind: "allow_once" }] },
+  })
+}

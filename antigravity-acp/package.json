@@ -1,0 +1,49 @@
+{
+  "name": "opencode-antigravity-acp",
+  "version": "0.2.2",
+  "description": "Use your Antigravity subscription models in OpenCode via the official agy acp protocol, with seamless cross-model switching via plain-text handoff.",
+  "author": "system1970",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AidenGeunGeun/opencode-plugins.git",
+    "directory": "antigravity-acp"
+  },
+  "homepage": "https://github.com/AidenGeunGeun/opencode-plugins/tree/main/antigravity-acp#readme",
+  "bugs": {
+    "url": "https://github.com/AidenGeunGeun/opencode-plugins/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "antigravity",
+    "acp",
+    "agent-client-protocol",
+    "mcp",
+    "codemode"
+  ],
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.3.2",
+    "effect": "^4.1.0"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "^3.0.0",
+    "@opencode/plugin": "2.4.1",
+    "@types/node": "^22.0.0",
+    "effect": "4.1.0",
+    "typescript": "^5.8.0"
+  }
+}

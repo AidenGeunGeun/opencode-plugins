@@ -1,0 +1,22 @@
+{
+  "name": "opencode-usage-limits",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./gui-experimental": "./dist/gui/plugin.toml"
+  },
+  "scripts": {
+    "build": "bun build index.ts --outfile dist/index.js --target bun --format esm && rm -rf dist/gui dist/gui-experimental.cjs && cp -R gui dist/gui && cp gui-package.json dist/package.json",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit && bun run typecheck:gui",
+    "typecheck:gui": "tsc --noEmit --checkJs --strictNullChecks --target es2022 --module esnext --moduleResolution classic --lib es2022 --typeRoots ./gui/types \"$RUNE_TYPES\" gui/*.js"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.3",
+    "@types/bun": "1.3.10",
+    "typescript": "5.9.3"
+  }
+}

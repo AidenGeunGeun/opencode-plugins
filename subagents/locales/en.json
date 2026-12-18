@@ -1,0 +1,13 @@
+{
+  "command.title": "Show subagents",
+  "command.description": "List this conversation's subagents in the side panel",
+  "command.category.view": "View",
+  "tab.title": "Subagents",
+  "main": "Main conversation",
+  "untitled": "Untitled subagent",
+  "agent": "Agent",
+  "loading": "Loading subagents",
+  "empty": "No subagents in this conversation yet.",
+  "failed": "Request failed",
+  "retry": "Retry"
+}

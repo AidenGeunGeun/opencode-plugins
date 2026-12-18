@@ -1,0 +1,112 @@
+import type { Plugin } from "@opencode/plugin/promise/plugin"
+import os from "node:os"
+import path from "node:path"
+import { anthropic, antigravity, codex, type Window } from "./sources"
+import { createTokens, summarize, type Names } from "./tokens"
+
+// Serves subscription quota to the Desktop composer over plugin RPC, so OAuth tokens never leave the server, and token
+// usage from the OpenCode database to the Desktop Settings page in `gui/settings.js`.
+// Results are cached per provider, failures included, so the upstream sees at most one request per interval.
+const ttlMs = 5 * 60_000
+// Each Claude account uses its own OAuth login.
+const isClaude = (providerID: string) => providerID === "anthropic" || providerID.startsWith("anthropic-")
+// The antigravity-acp plugin's provider; its quota comes from the agy CLI.
+const antigravityID = "antigravity-acp"
+
+type Usage = { windows: Window[]; fetchedAt: number }
+
+const plugin = {
+  id: "opencode-usage-limits",
+  async setup(context) {
+    const homes = parseHomes(context.options.codexHomes)
+    const binary = typeof context.options.codex === "string" ? context.options.codex : "codex"
+    const agy = typeof context.options.agy === "string" ? context.options.agy : "agy"
+    const cache = new Map<string, { at: number; value: Promise<Usage | null> }>()
+    // OpenCode's data directory: the database, read only, and the token rollup under plugin storage.
+    const data = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode")
+    const tokens = createTokens({
+      database: path.join(data, "opencode.db"),
+      file: path.join(data, "storage", "plugin", "usage-limits", "tokens.json"),
+    })
+
+    const load = async (providerID: string): Promise<Usage | null> => {
+      const home = homes[providerID]
+      if (home) return { windows: await codex(binary, home), fetchedAt: Date.now() }
+      if (providerID === antigravityID) return { windows: await antigravity(agy), fetchedAt: Date.now() }
+      if (!isClaude(providerID)) return null
+      const connection = await context.integration.connection.active(providerID)
+      const credential = connection ? await context.integration.connection.resolve(connection) : undefined
+      if (credential?.type !== "oauth") return null
+      return { windows: await anthropic(credential.access), fetchedAt: Date.now() }
+    }
+
+    const read = (providerID: string) => {
+      const cached = cache.get(providerID)
+      if (cached && Date.now() - cached.at < ttlMs) return cached.value
+      const value = load(providerID).catch((error: unknown) => {
+        console.warn(`usage-limits: ${providerID}: ${error instanceof Error ? error.message : String(error)}`)
+        return null
+      })
+      cache.set(providerID, { at: Date.now(), value })
+      return value
+    }
+
+    const names = async (): Promise<Names> => {
+      const [models, providers] = await Promise.all([
+        context.model.list().catch(() => ({ data: [] })),
+        context.provider.list().catch(() => ({ data: [] })),
+      ])
+      return {
+        providers: new Map(providers.data.map((provider) => [provider.id, provider.name])),
+        models: new Map(models.data.map((model) => [`${model.providerID}/${model.id}`, model.name])),
+      }
+    }
+
+    const registration = await context.rpc.register(
+      {
+        id: "usage-limits",
+        methods: {
+          read: {
+            input: { type: "object", properties: { providerID: { type: "string" } }, required: ["providerID"] },
+            output: {},
+          },
+          list: { input: {}, output: {} },
+          tokens: { input: {}, output: {} },
+        },
+        events: {},
+      },
+      {
+        read: async (input) => read((input as { providerID: string }).providerID),
+        // Every account with a quota source, in display order, skipping ones that return no data.
+        list: async () => {
+          const providers = await context.provider.list().catch(() => ({ data: [] }))
+          const ids = providers.data.map((provider) => provider.id)
+          const providerIDs = [...ids.filter(isClaude), ...Object.keys(homes), ...ids.filter((id) => id === antigravityID)]
+          const results = await Promise.all(providerIDs.map(async (providerID) => ({ providerID, usage: await read(providerID) })))
+          return results.filter((result) => result.usage !== null)
+        },
+        // Token usage by period and model. While the first backfill runs, answers within two seconds with its progress,
+        // so the page asks again instead of holding one request open for the whole backfill.
+        tokens: async () => {
+          const days = await Promise.race([tokens.refresh(), Bun.sleep(2_000).then(() => undefined)])
+          if (!days) return { status: "loading", progress: tokens.progress() }
+          return { status: "ready", ...summarize(days, Date.now(), await names()) }
+        },
+      },
+    )
+
+    return async () => {
+      tokens.dispose()
+      await registration.dispose()
+    }
+  },
+} satisfies Plugin
+
+export default plugin
+
+function parseHomes(value: unknown): Record<string, string> {
+  if (value === undefined) return {}
+  if (typeof value !== "object" || value === null || Object.values(value).some((home) => typeof home !== "string"))
+    throw new Error("usage-limits: codexHomes must map provider IDs to CODEX_HOME paths")
+  return value as Record<string, string>
+}

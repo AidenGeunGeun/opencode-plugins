@@ -1,0 +1,6 @@
+id = "opencode-usage-limits"
+name = "Usage limits"
+version = "0.1.0"
+contract = "1.21"
+entry = "init.js"
+capabilities = ["server-write"]

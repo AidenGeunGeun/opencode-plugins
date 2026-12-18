@@ -1,0 +1,17 @@
+{
+  "usage.title": "Usage",
+  "period.week": "7 days",
+  "period.month": "30 days",
+  "period.all": "All time",
+  "tokens": "Tokens",
+  "steps": "Steps",
+  "models": "Models",
+  "kind.cacheRead": "Cache read",
+  "kind.input": "Input",
+  "kind.cacheWrite": "Cache write",
+  "kind.output": "Output",
+  "empty": "No usage",
+  "unavailable": "Usage unavailable",
+  "quota.account": "{{provider}} remaining quota",
+  "quota.switch": "{{provider}} remaining quota · click for the next account"
+}

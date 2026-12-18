@@ -1,0 +1,44 @@
+# Usage limits for OpenCode
+
+Serves remaining subscription quota to the Desktop composer through plugin RPC `usage-limits`, so OAuth
+tokens stay on the server. `list` returns every readable account; `read` takes one `providerID`. Each
+account is cached for five minutes, failures included.
+
+- `anthropic` and any `anthropic-<n>` provider: the Claude OAuth
+  usage endpoint, using each account's stored credential (5h and 7d).
+- ChatGPT accounts: `codex app-server`'s `account/rateLimits/read`. OpenCode's token-sharing token cannot
+  read quota, so each account needs its own Codex login in a separate `CODEX_HOME`.
+- `antigravity-acp`: the Gemini pool's 5h and weekly windows from `agy usage --json`, the official CLI's own report.
+  A window that is still full has no reset time and is not shown.
+
+```json
+{
+  "package": "/Users/you/projects/opencode-plugins/usage-limits/dist",
+  "options": {
+    "codex": "/Users/you/.local/bin/codex",
+    "agy": "/Users/you/.local/bin/agy",
+    "codexHomes": { "openai-ultra": "/Users/you/.codex-ultra" }
+  }
+}
+```
+
+Sign a Codex home in with `CODEX_HOME=<path> codex login`, using the account that matches the provider. Two homes
+signed in to the same account show it twice.
+
+## Token usage
+
+Rune's Settings › Usage page shows totals by kind and model for the last 7 days, 30 days and all
+time. Output includes reasoning. Click the composer quota pill to cycle accounts and see reset times.
+Approve the Rune plugin's `server-write` capability for its RPCs. Token totals group `anthropic-2`
+with `anthropic`, `openai-ultra` with `openai`, and `-fast`/`-ultrafast` models with their base model.
+
+`tokens` reads `opencode.db` read-only. Steps older than 48 hours are frozen per local day, provider and model
+into `~/.local/share/opencode/storage/plugin/usage-limits/tokens.json`, so deleting a session keeps its past
+usage. The first request backfills that file in paced chunks; each later request re-reads only the last
+48 hours.
+
+`bun run build` publishes both entries under `dist/`. Either the package root or `dist/` resolves
+the same built server and GUI. For `bun run typecheck`, set `RUNE_TYPES` to the matching Desktop
+`plugins/opencode.d.ts`.
+
+The Anthropic, Google and OpenAI icons are distributed under the [OpenCode MIT license](gui/icons/LICENSE).
