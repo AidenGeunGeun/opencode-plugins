@@ -1,11 +1,10 @@
 # OpenCode plugins
 
-Seven independently installed plugins for OpenCode V2. Each Bun package has its own lockfile.
+Six independently installed plugins for OpenCode V2. Each Bun package has its own lockfile.
 
 | Plugin | Purpose | Load from |
 | --- | --- | --- |
 | [Antigravity ACP](antigravity-acp/README.md) | Gemini via Google's local `agy acp` | `antigravity-acp/` |
-| [Artifact pane](artifact-pane/README.md) | Local artifact previews | `artifact-pane/dist/` |
 | [OpenAI Fast](openai-fast/README.md) | Fast model variants | `openai-fast/dist/` |
 | [Session message](session-message/README.md) | Messages between top-level sessions | `session-message/dist/` |
 | [Subagents](subagents/plugin.toml) | Rune panel for child sessions | Copy `subagents/` into Rune's user plugins directory |
