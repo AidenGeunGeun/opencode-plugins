@@ -1,6 +1,8 @@
 import type { Plugin } from "@opencode/plugin/promise/plugin"
+import { Database } from "bun:sqlite"
 import os from "node:os"
 import path from "node:path"
+import { antigravityID, cacheUsage, type CacheWindow } from "./cache"
 import { anthropic, antigravity, codex, type Window } from "./sources"
 import { createTokens, summarize, type Names } from "./tokens"
 
@@ -10,8 +12,6 @@ import { createTokens, summarize, type Names } from "./tokens"
 const ttlMs = 5 * 60_000
 // Each Claude account uses its own OAuth login.
 const isClaude = (providerID: string) => providerID === "anthropic" || providerID.startsWith("anthropic-")
-// The antigravity-acp plugin's provider; its quota comes from the agy CLI.
-const antigravityID = "antigravity-acp"
 
 type Usage = { windows: Window[]; fetchedAt: number }
 
@@ -62,6 +62,7 @@ const plugin = {
       }
     }
 
+    const count = { type: "integer", minimum: 0 }
     const registration = await context.rpc.register(
       {
         id: "usage-limits",
@@ -72,11 +73,32 @@ const plugin = {
           },
           list: { input: {}, output: {} },
           tokens: { input: {}, output: {} },
+          cache: {
+            input: {
+              type: "object",
+              properties: {
+                sessionID: { type: "string" },
+                throughSeq: count,
+                messageID: { type: "string" },
+                input: count,
+                cacheRead: count,
+                cacheWrite: count,
+              },
+              required: ["sessionID", "throughSeq", "messageID", "input", "cacheRead", "cacheWrite"],
+            },
+            output: {},
+          },
         },
         events: {},
       },
       {
         read: async (input) => read((input as { providerID: string }).providerID),
+        cache: async (input) => {
+          const filename = process.env.OPENCODE_DB ?? "opencode.db"
+          if (filename === ":memory:") return null
+          using db = new Database(path.resolve(data, filename), { readonly: true })
+          return cacheUsage(db, input as CacheWindow)
+        },
         // Every account with a quota source, in display order, skipping ones that return no data.
         list: async () => {
           const providers = await context.provider.list().catch(() => ({ data: [] }))

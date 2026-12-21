@@ -37,6 +37,12 @@ into `~/.local/share/opencode/storage/plugin/usage-limits/tokens.json`, so delet
 usage. The first request backfills that file in paced chunks; each later request re-reads only the last
 48 hours.
 
+`cache` reads one session from the configured database (`OPENCODE_DB`, default `opencode.db`).
+Pass the Context snapshot's `sessionID`, `throughSeq`, last step's `messageID` and session totals
+(`input`, `cacheRead`, `cacheWrite`). It returns totals, request and miss counts and up to 200 recent
+samples, or `null` if the window no longer matches. Antigravity ACP contributes one sample per
+reported prompt, not one per tool step. This does not change the Settings totals.
+
 `bun run build` publishes both entries under `dist/`. Either the package root or `dist/` resolves
 the same built server and GUI. For `bun run typecheck`, set `RUNE_TYPES` to the matching Desktop
 `plugins/opencode.d.ts`.
