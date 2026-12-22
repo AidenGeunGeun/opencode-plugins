@@ -148,6 +148,8 @@ interface PendingMcpCall {
   readonly bypassNativeTools?: boolean
 }
 
+type PromptUsage = NonNullable<AcpPromptResult["usage"]>
+
 interface ActiveTurn {
   controller?: ReadableStreamDefaultController<LanguageModelV3StreamPart>
   controllerCleanup?: () => void
@@ -171,6 +173,8 @@ interface ActiveTurn {
   latestPrompt?: Promise<AcpPromptResult>
   abortedOnApiError?: boolean
   promptResult?: AcpPromptResult
+  /** Every prompt of the turn together: agy reports a replaced prompt's tokens only in that prompt's own result. */
+  usage?: PromptUsage
   promptError?: Error
   /**
    * The step agy is writing and its text so far. A cancel drops that step from agy's conversation while OpenCode
@@ -357,6 +361,11 @@ function normalizeCatalog(models: readonly AcpDiscoveredModel[]): readonly AcpDi
 
 function catalogSignature(models: readonly AcpDiscoveredModel[]): string {
   return JSON.stringify(models.map((m) => [m.id, m.name, m.family, m.defaultAcpModelId, m.variants]))
+}
+
+function addUsage(sum: PromptUsage = {}, next: PromptUsage = {}): PromptUsage {
+  const fields = Object.keys({ ...sum, ...next }) as (keyof PromptUsage)[]
+  return Object.fromEntries(fields.map((field) => [field, (sum[field] ?? 0) + (next[field] ?? 0)]))
 }
 
 function buildUsage(
@@ -1141,7 +1150,7 @@ export class SessionBridgeManager {
     this.emitPart(turn, {
       type: "finish",
       finishReason: { unified: "stop", raw: rawFinish },
-      usage: buildUsage(turn.promptResult?.usage, s.lastContextUsed),
+      usage: buildUsage(turn.usage, s.lastContextUsed),
       ...meta,
     })
     const ctrl = this.detachController(turn)
@@ -2283,9 +2292,9 @@ export class SessionBridgeManager {
     this.emitPart(turn, {
       type: "finish",
       finishReason: { unified, raw: stopReason ?? "end_turn" },
-      usage: buildUsage(turn.promptResult?.usage, s.lastContextUsed),
+      usage: buildUsage(turn.usage, s.lastContextUsed),
       // `usage` shows the context size, so agy's own turn totals (uncached vs cached input) are kept here.
-      providerMetadata: { [ACP_PROVIDER_ID]: { acp: true, agyUsage: turn.promptResult?.usage } },
+      providerMetadata: { [ACP_PROVIDER_ID]: { acp: true, agyUsage: turn.usage } },
     })
 
     const ctrl = this.detachController(turn)
@@ -2789,7 +2798,9 @@ export class SessionBridgeManager {
             s.settlingPrompt = tracked
             pending
               .then((res) => {
-                if (s.activeTurn !== turn || turn.latestPrompt !== pending || turn.abortedOnApiError || bridge.disposed) return
+                if (s.activeTurn !== turn || turn.abortedOnApiError || bridge.disposed) return
+                if (res.usage) turn.usage = addUsage(turn.usage, res.usage)
+                if (turn.latestPrompt !== pending) return
                 if (consumedPreambleSessionId !== undefined) {
                   // Fire-and-forget like before: settling has happened, and an
                   // await here would delay turn teardown by storage round-trips.

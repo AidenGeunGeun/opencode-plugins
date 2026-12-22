@@ -491,7 +491,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
             endFirstPrompt()
             await new Promise((resolve) => setTimeout(resolve, 20))
             onUpdate?.(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "saw the report" } })
-            return { stopReason: "end_turn" }
+            return { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5, cachedReadTokens: 80, thoughtTokens: 1, totalTokens: 105 } }
           }
           onUpdate?.(sessionId, {
             sessionUpdate: "tool_call", toolCallId: "relay", name: "call_mcp_tool", status: "in_progress", rawInput,
@@ -507,7 +507,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
           })
           onUpdate?.(sessionId, { sessionUpdate: "tool_call_update", toolCallId: "relay", status: "completed" })
           await firstPromptEnded
-          return { stopReason: "end_turn" }
+          return { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 40, cachedReadTokens: 0, thoughtTokens: 10, totalTokens: 140 } }
         },
       } as any),
     })
@@ -537,6 +537,11 @@ describe("SessionBridgeManager native ACP tool results", () => {
       ])
       expect(next.filter((part) => part.type === "text-delta").map((part) => part.delta)).toEqual(["saw the report"])
       expect(next.at(-1)?.finishReason?.unified).toBe("stop")
+      // agy reports each prompt's tokens on its own; the turn used both.
+      expect(next.at(-1)?.usage.outputTokens).toEqual({ total: 45, text: 34, reasoning: 11 })
+      expect(next.at(-1)?.providerMetadata[ACP_PROVIDER_ID].agyUsage).toEqual({
+        inputTokens: 120, outputTokens: 45, cachedReadTokens: 80, thoughtTokens: 11, totalTokens: 245,
+      })
     } finally {
       await bridge.disposeAll()
     }
