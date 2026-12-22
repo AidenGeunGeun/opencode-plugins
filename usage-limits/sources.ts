@@ -3,21 +3,16 @@ export type Window = { label: string; usedPercent: number; resetsAt: number }
 
 const timeoutMs = 15_000
 
-/** Claude Pro/Max quota from the endpoint Claude Code's /usage reads (OAuth token, percent utilization). */
-export async function anthropic(token: string, fetcher = fetch): Promise<Window[]> {
-  const response = await fetcher("https://api.anthropic.com/api/oauth/usage", {
-    headers: { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20" },
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  if (!response.ok) throw new Error(`Anthropic usage request failed: ${response.status}`)
-  const body = (await response.json()) as Record<string, { utilization?: number; resets_at?: string } | null>
-  return [
-    ["5h", body.five_hour],
-    ["7d", body.seven_day],
-  ].flatMap(([label, window]) => {
-    if (typeof label !== "string" || typeof window !== "object" || window === null) return []
-    if (typeof window.utilization !== "number" || typeof window.resets_at !== "string") return []
-    return [{ label, usedPercent: window.utilization, resetsAt: Date.parse(window.resets_at) / 1000 }]
+/**
+ * Claude Pro/Max quota from the headers of an ordinary Claude response. The endpoint behind Claude Code's /usage answers
+ * 429 after a few requests, so nothing here asks for it.
+ */
+export function anthropic(headers: Headers): Window[] {
+  return ["5h", "7d"].flatMap((label) => {
+    const used = Number(headers.get(`anthropic-ratelimit-unified-${label}-utilization`) ?? NaN)
+    const resetsAt = Number(headers.get(`anthropic-ratelimit-unified-${label}-reset`) ?? NaN)
+    if (!Number.isFinite(used) || !Number.isFinite(resetsAt)) return []
+    return [{ label, usedPercent: used * 100, resetsAt }]
   })
 }
 

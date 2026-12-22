@@ -1,11 +1,12 @@
 # Usage limits for OpenCode
 
 Serves remaining subscription quota to the Desktop composer through plugin RPC `usage-limits`, so OAuth
-tokens stay on the server. `list` returns every readable account; `read` takes one `providerID`. Each
-account is cached for five minutes, failures included.
+tokens stay on the server. `list` returns every readable account; `read` takes one `providerID`. Codex and
+`agy` results are cached for five minutes, failures included.
 
-- `anthropic` and any `anthropic-<n>` provider: the Claude OAuth
-  usage endpoint, using each account's stored credential (5h and 7d).
+- `anthropic` and any `anthropic-<n>` provider: the 5h and 7d headers that come with every Claude response, so
+  it makes no requests of its own. The last values stay in plugin storage until their reset time. An account
+  shows up after its first response, and use outside OpenCode shows with the next one.
 - ChatGPT accounts: `codex app-server`'s `account/rateLimits/read`. OpenCode's token-sharing token cannot
   read quota, so each account needs its own Codex login in a separate `CODEX_HOME`.
 - `antigravity-acp`: the Gemini pool's 5h and weekly windows from `agy usage --json`, the official CLI's own report.

@@ -8,9 +8,8 @@ import { createTokens, summarize, type Names } from "./tokens"
 
 // Serves subscription quota to the Desktop composer over plugin RPC, so OAuth tokens never leave the server, and token
 // usage from the OpenCode database to the Desktop Settings page in `gui/settings.js`.
-// Results are cached per provider, failures included, so the upstream sees at most one request per interval.
+// Codex and agy results are cached per provider, failures included, so each is asked at most once per interval.
 const ttlMs = 5 * 60_000
-// Each Claude account uses its own OAuth login.
 const isClaude = (providerID: string) => providerID === "anthropic" || providerID.startsWith("anthropic-")
 
 type Usage = { windows: Window[]; fetchedAt: number }
@@ -33,14 +32,18 @@ const plugin = {
       const home = homes[providerID]
       if (home) return { windows: await codex(binary, home), fetchedAt: Date.now() }
       if (providerID === antigravityID) return { windows: await antigravity(agy), fetchedAt: Date.now() }
-      if (!isClaude(providerID)) return null
-      const connection = await context.integration.connection.active(providerID)
-      const credential = connection ? await context.integration.connection.resolve(connection) : undefined
-      if (credential?.type !== "oauth") return null
-      return { windows: await anthropic(credential.access), fetchedAt: Date.now() }
+      return null
+    }
+
+    // The last quota each Claude account's responses reported. A window past its reset no longer describes the account.
+    const claude = async (providerID: string): Promise<Usage | null> => {
+      const usage = (await context.storage.get(providerID)) as Usage | undefined
+      const windows = usage?.windows.filter((window) => window.resetsAt * 1000 > Date.now()) ?? []
+      return usage && windows.length > 0 ? { ...usage, windows } : null
     }
 
     const read = (providerID: string) => {
+      if (isClaude(providerID)) return claude(providerID)
       const cached = cache.get(providerID)
       if (cached && Date.now() - cached.at < ttlMs) return cached.value
       const value = load(providerID).catch((error: unknown) => {
@@ -61,6 +64,17 @@ const plugin = {
         models: new Map(models.data.map((model) => [`${model.providerID}/${model.id}`, model.name])),
       }
     }
+
+    const responses = await context.session.hook("http.response", (event) => {
+      const providerID = event.model.providerID
+      if (!isClaude(providerID)) return
+      const windows = anthropic(event.response.headers)
+      if (windows.length === 0) return
+      // Not awaited, so a storage failure never reaches the model's response.
+      void context.storage
+        .set(providerID, { windows, fetchedAt: Date.now() })
+        .catch((error: unknown) => console.warn(`usage-limits: ${providerID}: ${String(error)}`))
+    })
 
     const count = { type: "integer", minimum: 0 }
     const registration = await context.rpc.register(
@@ -119,7 +133,7 @@ const plugin = {
 
     return async () => {
       tokens.dispose()
-      await registration.dispose()
+      await Promise.all([responses.dispose(), registration.dispose()])
     }
   },
 } satisfies Plugin
