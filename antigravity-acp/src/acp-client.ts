@@ -395,7 +395,7 @@ export interface AcpProcessOptions {
   readonly cwd: string
   /**
    * The OpenCode session this process serves. agy's shells get it as `OPENCODE_SESSION_ID`, as OpenCode's own
-   * shell tool does; tools such as session-message tell the agent to read its session id from there.
+   * shell tool does.
    */
   readonly sessionID?: string
   readonly binaryPath?: string
