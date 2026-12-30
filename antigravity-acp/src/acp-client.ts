@@ -910,13 +910,18 @@ export class AcpProcess {
    * agy's official prompt extension. It lasts only for the attachment: a later `session/resume` without it
    * drops the text, and one with new text replaces it.
    */
-  private sessionMeta(systemPromptAppend: string | undefined, forkAt?: string): object {
-    const append =
-      systemPromptAppend && this.appendsSystemPrompt
-        ? { antigravity: { systemPrompt: { append: systemPromptAppend } } }
-        : undefined
+  private sessionMeta(
+    systemPromptAppend: string | undefined,
+    mcpServers: readonly AcpMcpServerHttp[] = [],
+    forkAt?: string,
+  ): object {
+    const antigravity = {
+      // Without this agy loads the servers' tools lazily: the model gets their names and has to read each schema first.
+      ...(mcpServers.length > 0 ? { eagerMcpServers: mcpServers.map((server) => server.name) } : {}),
+      ...(systemPromptAppend && this.appendsSystemPrompt ? { systemPrompt: { append: systemPromptAppend } } : {}),
+    }
     const fork = forkAt ? { jetbrains: { air: { fork: { version: 1, messageId: forkAt } } } } : undefined
-    return append || fork ? { _meta: { ...append, ...fork } } : {}
+    return { _meta: { antigravity, ...fork } }
   }
 
   newSession(params: {
@@ -927,7 +932,7 @@ export class AcpProcess {
     const payload: any = {
       cwd: params.cwd,
       mcpServers: params.mcpServers ? [...params.mcpServers] : [],
-      ...this.sessionMeta(params.systemPromptAppend),
+      ...this.sessionMeta(params.systemPromptAppend, params.mcpServers),
     }
     return this.request("session/new", payload, 30_000)
   }
@@ -942,7 +947,7 @@ export class AcpProcess {
       sessionId: params.sessionId,
       cwd: params.cwd,
       mcpServers: params.mcpServers ? [...params.mcpServers] : [],
-      ...this.sessionMeta(params.systemPromptAppend),
+      ...this.sessionMeta(params.systemPromptAppend, params.mcpServers),
     }
     return this.request("session/resume", payload, 20_000)
   }
@@ -966,7 +971,7 @@ export class AcpProcess {
         sessionId: params.sessionId,
         cwd: params.cwd,
         mcpServers: [...params.mcpServers],
-        ...this.sessionMeta(params.systemPromptAppend, params.messageId),
+        ...this.sessionMeta(params.systemPromptAppend, params.mcpServers, params.messageId),
       },
       30_000,
     )
