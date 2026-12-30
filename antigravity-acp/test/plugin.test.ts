@@ -26,7 +26,6 @@ import {
   buildHandoff,
   buildThinAcpPromptBlocks,
   hasUnseenNonAcpAssistantHistory,
-  isSyntheticRestartAfterError,
   outputSince,
   sanitizeForAcpModel,
   sanitizeForNonAcpModel,
@@ -469,6 +468,61 @@ describe("SessionBridgeManager native ACP tool results", () => {
     }
   })
 
+  // agy works on its own tools until the test ends its prompt.
+  async function workingTurn(sessionID: string) {
+    const prompts: string[] = []
+    let ended: ((result: unknown) => void) | undefined
+    let update!: (update: Record<string, unknown>) => void
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", {
+      createProc: ({ onUpdate }) => ({
+        isClosed: false,
+        initialize: async () => ({}),
+        authenticate: async () => ({}),
+        newSession: async () => ({ sessionId: "acp-work" }),
+        setModel: async () => {},
+        setMode: async () => {},
+        notifyCancel: () => prompts.push("cancel"),
+        dispose: async () => {},
+        prompt: (sessionId: string, blocks: any[]) => {
+          prompts.push(blocks.at(-1).text)
+          update = (value) => onUpdate?.(sessionId, value as any)
+          ended?.({ stopReason: "end_turn" })
+          return new Promise((resolve) => { ended = resolve })
+        },
+      } as any),
+    })
+    const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] })
+    const step = async (...prompt: unknown[]) => readAllParts((await bridge.createLanguageModel("gemini-4-neon").doStream({
+      prompt, headers: { "x-opencode-session-id": sessionID, "x-opencode-request-kind": "primary" },
+    } as any)).stream)
+    const first = step(user("read them all"))
+    while (prompts.length === 0) await Bun.sleep(1)
+    const read = (id: string, status: string) =>
+      update({ sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: id, name: "read_file", kind: "read", status, rawInput: { Path: `/repo/${id}` } })
+    const say = (text: string) => update({ sessionUpdate: "agent_message_chunk", messageId: `step-${text}`, content: { type: "text", text } })
+    return { bridge, prompts, first, step, user, read, say, count: () => update({ sessionUpdate: "usage_update", used: 100 }), end: () => ended!({ stopReason: "end_turn" }) }
+  }
+
+  test("agy's own error message fails the turn; a reply that quotes one does not", async () => {
+    const quota = "\u26a0 Individual quota reached. RESOURCE_EXHAUSTED (code 429)"
+    const quoting = await workingTurn("quoting")
+    quoting.say(quota)
+    quoting.count()
+    quoting.end()
+    const failing = await workingTurn("failing")
+    failing.say(quota)
+    failing.end()
+    try {
+      expect((await quoting.first).at(-1)?.finishReason?.unified).toBe("stop")
+      expect(quoting.bridge.cooldownForModel("gemini-4-neon")).toBeUndefined()
+      expect((await failing.first).at(-1)?.error?.message).toBe(quota)
+      expect(failing.bridge.cooldownForModel("gemini-4-neon")).toBeDefined()
+    } finally {
+      await quoting.bridge.disposeAll()
+      await failing.bridge.disposeAll()
+    }
+  })
+
   test("input delivered with a tool result steers the running turn", async () => {
     const args = { agent: "general", prompt: "work" }
     const rawInput = { ServerName: "oc", ToolName: "subagent", Arguments: args }
@@ -496,6 +550,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
             endFirstPrompt()
             await new Promise((resolve) => setTimeout(resolve, 20))
             onUpdate?.(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "saw the report" } })
+            onUpdate?.(sessionId, { sessionUpdate: "usage_update", used: 105 })
             return { stopReason: "end_turn", usage: { inputTokens: 20, outputTokens: 5, cachedReadTokens: 80, thoughtTokens: 1, totalTokens: 105 } }
           }
           onUpdate?.(sessionId, {
@@ -1015,7 +1070,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
       await h.reload()
       h.revert()
       h.resumeError = Object.assign(new Error("quota"), { acpCode: -32603, acpData: { status: "RESOURCE_EXHAUSTED" } })
-      await h.send([...one, revertUser("write a haiku")])
+      await expect(h.send([...one, revertUser("write a haiku")])).rejects.toThrow("Could not resume")
       expect(h.ops.slice(1)).toEqual(["resume acp-1"])
       expect(h.prompts).toHaveLength(2)
       h.resumeError = undefined
@@ -1396,25 +1451,16 @@ describe("SessionBridgeManager lifecycle & cached discovery", () => {
     expect(midFinish?.finishReason?.raw).toBe("plugin_unloaded")
   })
 
-  test("surfaces AgyNotFoundError as non-retryable agy_unavailable stream", async () => {
+  test("a missing agy fails the turn", async () => {
     const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
     ;(bridge as any).ensureAcpSession = async () => {
       throw new AgyNotFoundError("/missing/agy")
     }
     const lm = bridge.createLanguageModel("gemini-4-neon")
-    const res = await lm.doStream({
+    await expect(lm.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
       headers: { "x-opencode-session-id": "sess-missing", "x-opencode-request-kind": "primary" },
-    } as any)
-    const parts = await readAllParts(res.stream)
-    expect(parts.some((p) => p.type === "error")).toBe(false)
-    const text = parts
-      .filter((p) => p.type === "text-delta")
-      .map((p) => p.delta)
-      .join("")
-    expect(text).toContain("Antigravity CLI")
-    const finish = parts.find((p) => p.type === "finish")
-    expect(finish?.finishReason?.raw).toBe("agy_unavailable")
+    } as any)).rejects.toThrow("Antigravity CLI")
     await bridge.disposeAll()
   })
 
@@ -2134,10 +2180,7 @@ describe("History sanitizer & cross-model context handoff", () => {
       headers: { "x-opencode-session-id": "ses-quota-1", "x-opencode-request-kind": "primary" },
     } as any)
     const parts1 = await readAllParts(res1.stream)
-    expect(parts1.some((p) => p.type === "error")).toBe(false)
-    expect(parts1.find((p) => p.type === "finish")?.finishReason?.unified).toBe("stop")
-    const text1 = parts1.filter((p) => p.type === "text-delta").map((p) => p.delta).join("")
-    expect(text1).toContain("quota")
+    expect(parts1.at(-1)?.error?.message).toContain("quota")
     expect(factoryCalls.length).toBe(1)
 
     // Proc, session id, and storage all survive a pool-quota halt.
@@ -2151,12 +2194,10 @@ describe("History sanitizer & cross-model context handoff", () => {
     // Same-pool retry is gated without spawning or prompting.
     const promptsBefore = factoryCalls[0]._state.prompts.length
     const lmSonnet = bridge.createLanguageModel("claude-sonnet-5-5")
-    const resBlocked = await lmSonnet.doStream({
+    await expect(lmSonnet.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello sonnet" }] }],
       headers: { "x-opencode-session-id": "ses-quota-1", "x-opencode-request-kind": "primary" },
-    } as any)
-    const blockedParts = await readAllParts(resBlocked.stream)
-    expect(blockedParts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
+    } as any)).rejects.toThrow("cooldown active")
     expect(factoryCalls.length).toBe(1)
     expect(factoryCalls[0]._state.prompts.length).toBe(promptsBefore)
 
@@ -2221,8 +2262,7 @@ describe("History sanitizer & cross-model context handoff", () => {
       headers: { "x-opencode-session-id": "ses-fatal-1", "x-opencode-request-kind": "primary" },
     } as any)
     const parts = await readAllParts(res.stream)
-    expect(parts.some((p) => p.type === "error")).toBe(false)
-    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("api_error_halted")
+    expect(parts.at(-1)?.error?.message).toContain("PERMISSION_DENIED")
 
     // Global path kills the proc, clears the session id + storage.
     const s = (bridge as any).getOrCreateSession("ses-fatal-1")
@@ -2232,30 +2272,15 @@ describe("History sanitizer & cross-model context handoff", () => {
     expect(await (bridge as any).runStorageGet("ses-fatal-1")).toBeUndefined()
 
     // Global cooldown blocks every pool — the turn never reaches prompt.
-    const resBlocked = await bridge.createLanguageModel("claude-opus-5-5").doStream({
+    await expect(bridge.createLanguageModel("claude-opus-5-5").doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "hello again" }] }],
       headers: { "x-opencode-session-id": "ses-fatal-1", "x-opencode-request-kind": "primary" },
-    } as any)
-    const blockedParts = await readAllParts(resBlocked.stream)
-    expect(blockedParts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
+    } as any)).rejects.toThrow("cooldown active")
     expect(factoryCalls.length).toBe(1)
     await bridge.disposeAll()
   })
 
-  test("sanitizes synthetic restart and cross-provider parts safely", () => {
-    expect(
-      isSyntheticRestartAfterError([
-        {
-          role: "assistant",
-          content: [{ type: "text", text: "Antigravity ACP halted immediately after 1st upstream error" }],
-        },
-        {
-          role: "user",
-          content: [{ type: "text", text: "The server restarted while you were working. Continue." }],
-        },
-      ] as any),
-    ).toBe(true)
-
+  test("sanitizes cross-provider parts safely", () => {
     const nonAcpMsgs = [
       {
         role: "assistant",
@@ -2452,15 +2477,12 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
         prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
         headers: { "x-opencode-session-id": sessionID, "x-opencode-request-kind": "primary" },
       } as any).then((res) => readAllParts(res.stream))
-    const p1 = send("ses-shared-a")
-    const p2 = send("ses-shared-b")
+    const both = Promise.allSettled([send("ses-shared-a"), send("ses-shared-b")])
     await new Promise((r) => setTimeout(r, 50))
     // Both wait on the same in-flight load: no proc spawned while hydrating.
     expect(spawns).toBe(0)
     releaseReads()
-    for (const parts of await Promise.all([p1, p2])) {
-      expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
-    }
+    for (const turn of await both) expect(String((turn as PromiseRejectedResult).reason)).toContain("cooldown active")
     // Exactly one read pass over the cooldown keys (legacy + 4 buckets).
     expect(getCalls.filter((k) => k.startsWith("antigravity-acp:cooldown")).length).toBe(5)
     await bridge.disposeAll()
@@ -2692,22 +2714,7 @@ describe("CodeRabbit review findings: races, handoffs, scrubbing, budgets", () =
     await bridge.disposeAll()
   }, 15000)
 
-  test("finding 7: local status streams carry localStatus marker and never suppress handoff", async () => {
-    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir")
-    ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)", "gemini")
-    const lm = bridge.createLanguageModel("gemini-4-neon")
-    const res = await lm.doStream({
-      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-      headers: { "x-opencode-session-id": "ses-local-marker", "x-opencode-request-kind": "primary" },
-    } as any)
-    const parts = await readAllParts(res.stream)
-    expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
-    for (const p of parts) {
-      if (p.type === "text-start" || p.type === "text-end" || p.type === "finish") {
-        expect((p as any).providerMetadata?.["antigravity-acp"]?.localStatus).toBe(true)
-      }
-    }
-    await bridge.disposeAll()
+  test("finding 7: a history with only a local status notice never suppresses the handoff", () => {
     // A history containing only a localStatus-marked cooldown notice is skipped:
     // neither a foreign handoff nor an ACP checkpoint.
     expect(
@@ -2981,16 +2988,14 @@ describe("CodeRabbit final 8 findings", () => {
     const p2 = lmGemini.doStream({
       prompt: [{ role: "user", content: [{ type: "text", text: "follow-up gemini" }] }],
       headers: { "x-opencode-session-id": sid, "x-opencode-request-kind": "primary" },
-    } as any)
+    } as any).catch((error) => error)
     await new Promise((r) => setTimeout(r, 50))
     // Still waiting on the barrier: no prompt yet.
     expect(promptCalls).toHaveLength(0)
     // The settling prompt trips the gemini pool breaker while we wait.
     ;(bridge as any).tripCircuitBreaker("RESOURCE_EXHAUSTED (code 429)", "gemini")
     releaseSettling()
-    const r2 = await p2
-    const parts2 = await readAllParts(r2.stream)
-    expect(parts2.find((p) => p.type === "finish")?.finishReason?.raw).toBe("circuit_open")
+    expect((await p2).message).toContain("cooldown active")
     expect(promptCalls).toHaveLength(0)
 
     // Unrelated pool proceeds on the same live session.
@@ -3205,23 +3210,6 @@ describe("Token/context window usage reporting", () => {
     } as any)
     const parts2 = await readAllParts(res2.stream)
     expect(parts2.find((p) => p.type === "finish")?.usage.inputTokens.total).toBeUndefined()
-    await bridge.disposeAll()
-  })
-
-  test("d) finishTurnCleanStop preserves lastContextUsed after interrupt/error", async () => {
-    const { bridge } = makeUsageBridge((onUpdate) => async (sid: string) => {
-      onUpdate?.(sid, { sessionUpdate: "usage_update", used: 7777 })
-      throw new Error("API error (attempt 1): RESOURCE_EXHAUSTED (code 429): Individual quota reached")
-    })
-    const lm = bridge.createLanguageModel("gemini-4-neon")
-    const res = await lm.doStream({
-      prompt: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-      headers: { "x-opencode-session-id": "ses-usage-d", "x-opencode-request-kind": "primary" },
-    } as any)
-    const parts = await readAllParts(res.stream)
-    const finish = parts.find((p) => p.type === "finish")
-    expect(finish?.finishReason?.raw).toBe("quota_cooldown")
-    expect(finish?.usage.inputTokens.total).toBe(7777)
     await bridge.disposeAll()
   })
 })
@@ -3515,6 +3503,7 @@ describe("Mirroring agy's compaction", () => {
         dispose: async () => {},
         prompt: async () => {
           options.onUpdate?.(store.conversation, { sessionUpdate: "agent_message_chunk", content: { text: "summary" } })
+          options.onUpdate?.(store.conversation, { sessionUpdate: "usage_update", used: 1 })
           return { stopReason: "end_turn" }
         },
       } as any),
@@ -3926,11 +3915,7 @@ describe("session/resume results and errors, cached catalog on empty discovery",
       const { bridge, store, calls, turn } = makeResumeBridge(async () => {
         throw makeErr()
       })
-      // A rejected stream would make OpenCode Core retry the model call (up to 10 times), so the failure is a local status message.
-      const parts = await turn()
-      const text = parts.filter((p) => p.type === "text-delta").map((p) => p.delta).join("")
-      expect(text).toContain("Could not resume the Antigravity session")
-      expect(parts.find((p) => p.type === "finish")?.finishReason?.raw).toBe("resume_failed")
+      await expect(turn()).rejects.toThrow("Could not resume the Antigravity session")
       expect(calls.resume).toBe(1)
       expect(calls.newSession).toBe(0)
       expect(calls.prompts).toEqual([])

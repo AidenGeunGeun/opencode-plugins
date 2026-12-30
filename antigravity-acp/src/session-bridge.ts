@@ -10,7 +10,6 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 import {
   AcpProcess,
-  AgyNotFoundError,
   FALLBACK_MODELS,
   buildModelCatalog,
   discoverAcpModels,
@@ -42,7 +41,6 @@ import {
   type SentUserMessages,
   extractToolResultsFromPrompt,
   hasUnseenNonAcpAssistantHistory,
-  isSyntheticRestartAfterError,
   lastAgyStep,
   type MarkedHistory,
   mirrorCut,
@@ -171,7 +169,6 @@ interface ActiveTurn {
    */
   steer?: (blocks: AcpContentBlock[], sent: SentUserMessages) => void
   latestPrompt?: Promise<AcpPromptResult>
-  abortedOnApiError?: boolean
   promptResult?: AcpPromptResult
   /** Every prompt of the turn together: agy reports a replaced prompt's tokens only in that prompt's own result. */
   usage?: PromptUsage
@@ -182,6 +179,11 @@ interface ActiveTurn {
    */
   writingStep?: string
   writingText?: string
+  /**
+   * Whether a usage update has followed the text agy wrote last. agy sends one after every model reply but not
+   * after its own error message, which is otherwise ordinary text in a prompt that ends with `end_turn`.
+   */
+  textCounted?: boolean
   /** The oldest step of the live agy line that a primary turn's history showed; undefined for other requests. */
   oldestStep?: number
 }
@@ -481,6 +483,9 @@ function extractToolContentText(update: AcpSessionUpdate): unknown {
   }
   return { status: update.status ?? "completed", title: update.title }
 }
+
+/** agy ended a prompt with its own error message in place of a model reply. */
+class AgyReplyError extends Error {}
 
 export class SessionBridgeManager {
   readonly mcpRelay: McpRelayServer
@@ -2030,11 +2035,12 @@ export class SessionBridgeManager {
       if (typeof update.used === "number" && Number.isFinite(update.used) && update.used >= 0) {
         s.lastContextUsed = update.used
       }
+      if (s.activeTurn) s.activeTurn.textCounted = true
       return
     }
 
     const turn = s.activeTurn
-    if (!turn || turn.abortedOnApiError) return
+    if (!turn) return
     if (typeof update.messageId === "string" && update.messageId !== turn.writingStep) {
       turn.writingStep = update.messageId
       turn.writingText = undefined
@@ -2073,57 +2079,8 @@ export class SessionBridgeManager {
       const text = (update.content as any)?.text
       if (typeof text !== "string" || text.length === 0) return
 
-      if (API_ERROR_ABORT_PATTERN.test(text)) {
-        turn.abortedOnApiError = true
-        if (isGlobalBreakerError(text)) {
-          // Fatal/auth-level: trip the global breaker and tear the session down.
-          this.tripCircuitBreaker(text, "global")
-          void this.runStorageRemove(s.sessionID)
-
-          const proc = s.proc
-          const sid = s.acpSessionId
-          s.proc = undefined
-          s.acpSessionId = undefined
-          s.lastModelId = undefined
-          s.settlingPrompt = undefined
-          if (proc) {
-            this.intentionallyDisposed.add(proc)
-            this.activeProcs.delete(proc)
-            if (!proc.isClosed) {
-              if (sid) proc.notifyCancel(sid)
-              proc.killImmediate()
-            }
-          }
-
-          this.finishTurnCleanStop(
-            s,
-            turn,
-            `Antigravity ACP halted immediately after 1st upstream error to prevent retry loops:\n${text.trim()}`,
-            "api_error_halted",
-          )
-        } else {
-          // Model-pool quota: trip only this model's bucket and keep the live
-          // session intact (proc, acpSessionId, and storage all preserved) so
-          // switching to a healthy model in another pool resumes seamlessly.
-          const bucket = quotaBucketForModel(s.lastModelId ?? "")
-          this.tripCircuitBreaker(text, bucket)
-          if (s.proc && !s.proc.isClosed && s.acpSessionId) {
-            if (s.settlingPrompt) this.settleCancelled(s, s.settlingPrompt)
-            s.proc.notifyCancel(s.acpSessionId)
-          }
-
-          this.finishTurnCleanStop(
-            s,
-            turn,
-            `Antigravity ACP halted this turn on a ${bucket} quota error (60s cooldown for ${bucket} models — other model pools are unaffected, switch models to continue immediately):\n${text.trim()}`,
-            "quota_cooldown",
-          )
-          this.mirrorCompaction(s, turn)
-        }
-        return
-      }
-
       turn.writingText = (turn.writingText ?? "") + text
+      turn.textCounted = false
       if (turn.openReasoningId) {
         const rid = turn.openReasoningId
         turn.openReasoningId = undefined
@@ -2568,50 +2525,26 @@ export class SessionBridgeManager {
           await bridge.handleInterrupt(sessionID, "Superseded by new prompt")
         }
 
-        if (isSyntheticRestartAfterError(options.prompt)) {
-          return {
-            stream: bridge.createImmediateTextStream(
-              "Skipped auto-resume after server restart because the previous Antigravity turn halted on an API error. Send a new message when ready.",
-              "restart_skipped",
-            ),
-          }
-        }
-
         await bridge.loadPersistedCooldown()
 
         // Per-pool breaker: the global cooldown blocks everything, otherwise
         // only the current turn's quota pool is gated — switching pools works
         // with zero lockout.
-        const activeCooldown = bridge.cooldownForModel(modelID)
-        if (activeCooldown) {
-          const secs = Math.ceil((activeCooldown.until - Date.now()) / 1000)
-          return {
-            stream: bridge.createImmediateTextStream(
-              `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${activeCooldown.reason}) to protect your account from retry loops.`,
-              "circuit_open",
-            ),
-          }
+        const checkCooldown = () => {
+          const cooldown = bridge.cooldownForModel(modelID)
+          if (!cooldown) return
+          const secs = Math.ceil((cooldown.until - Date.now()) / 1000)
+          throw new Error(
+            `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${cooldown.reason}) to protect your account from retry loops.`,
+          )
         }
+        checkCooldown()
 
         await s.settlingPrompt
 
-        // The settling prompt may have tripped a pool breaker while we waited:
-        // recheck AFTER the barrier (and before ensureAcpSession) so the
-        // follow-up is blocked for that pool while unrelated pools proceed.
-        {
-          const postSettleCooldown = bridge.cooldownForModel(modelID)
-          if (postSettleCooldown) {
-            const secs = Math.ceil((postSettleCooldown.until - Date.now()) / 1000)
-            return {
-              stream: bridge.createImmediateTextStream(
-                `Antigravity ACP cooldown active (${secs}s remaining) after upstream API error (${postSettleCooldown.reason}) to protect your account from retry loops.`,
-                "circuit_open",
-              ),
-            }
-          }
-        }
+        // The settling prompt may have tripped a pool breaker while we waited.
+        checkCooldown()
 
-        // A failed setup ends the turn with a status message: a rejected stream would be retried by OpenCode Core.
         const setupFailedResponse = (err: unknown) => {
           if (err instanceof PluginDisposedError || bridge.disposed) {
             return {
@@ -2621,15 +2554,10 @@ export class SessionBridgeManager {
               ),
             }
           }
-          if (err instanceof AgyNotFoundError || (err as NodeJS.ErrnoException)?.code === "ENOENT") {
-            const msg = err instanceof Error ? err.message : String(err)
-            return {
-              stream: bridge.createImmediateTextStream(msg, "agy_unavailable"),
-            }
-          }
           if (err instanceof AcpResumeFailedError) {
-            const msg = `Could not resume the Antigravity session: ${err.message}. Send another message to try again, or send one message with another model and switch back to start a fresh session that carries this conversation over.`
-            return { stream: bridge.createImmediateTextStream(msg, "resume_failed") }
+            throw new Error(
+              `Could not resume the Antigravity session: ${err.message}. Send another message to try again, or send one message with another model and switch back to start a fresh session that carries this conversation over.`,
+            )
           }
           throw err
         }
@@ -2798,7 +2726,7 @@ export class SessionBridgeManager {
             s.settlingPrompt = tracked
             pending
               .then((res) => {
-                if (s.activeTurn !== turn || turn.abortedOnApiError || bridge.disposed) return
+                if (s.activeTurn !== turn || bridge.disposed) return
                 if (res.usage) turn.usage = addUsage(turn.usage, res.usage)
                 if (turn.latestPrompt !== pending) return
                 if (consumedPreambleSessionId !== undefined) {
@@ -2806,6 +2734,7 @@ export class SessionBridgeManager {
                   // await here would delay turn teardown by storage round-trips.
                   void bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
                 }
+                if (turn.writingText !== undefined && !turn.textCounted) throw new AgyReplyError(turn.writingText.trim())
                 turn.promptSettled = true
                 turn.promptResult = res
                 if (turn.flushTimer) {
@@ -2832,10 +2761,11 @@ export class SessionBridgeManager {
               })
               .catch((err) => {
                 if (s.activeTurn !== turn || turn.latestPrompt !== pending) return
-                // agy may never have taken the messages: the next turn sends them again.
-                s.sentUser = undefined
-                if (turn.abortedOnApiError || bridge.disposed) return
-                if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
+                // agy may never have taken the messages: the next turn sends them again. It keeps those it failed to answer.
+                const taken = err instanceof AgyReplyError
+                if (!taken) s.sentUser = undefined
+                if (bridge.disposed) return
+                if (!taken && consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
                   // The first prompt never settled on a live session: re-arm so
                   // the retry still carries the preamble.
                   s.pendingPreambleSessionId = consumedPreambleSessionId
@@ -2844,47 +2774,23 @@ export class SessionBridgeManager {
                 const error = err instanceof Error ? err : new Error(String(err))
                 turn.promptError = error
 
-                if (API_ERROR_ABORT_PATTERN.test(error.message)) {
-                  turn.abortedOnApiError = true
-                  if (isGlobalBreakerError(error.message)) {
-                    // Fatal/auth-level: trip the global breaker and tear the session down.
-                    bridge.tripCircuitBreaker(error.message, "global")
-                    void bridge.runStorageRemove(sessionID)
-                    bridge.intentionallyDisposed.add(proc)
-                    bridge.activeProcs.delete(proc)
-                    if (s.proc === proc) {
-                      s.proc = undefined
-                      s.acpSessionId = undefined
-                    }
-                    s.lastModelId = undefined
-                    s.settlingPrompt = undefined
-                    proc.killImmediate()
-                    bridge.finishTurnCleanStop(
-                      s,
-                      turn,
-                      `Antigravity ACP halted immediately after upstream API error to prevent retry loops:\n${error.message}`,
-                      "api_error_halted",
-                    )
-                  } else {
-                    // Model-pool quota: trip only this turn's bucket; keep the
-                    // live proc, session id, and storage so a healthy pool
-                    // resumes the same session seamlessly.
-                    bridge.tripCircuitBreaker(
-                      error.message,
-                      quotaBucketForModel(s.lastModelId ?? modelID),
-                    )
-                    if (!proc.isClosed) {
-                      proc.notifyCancel(acpSessionId)
-                    }
-                    bridge.finishTurnCleanStop(
-                      s,
-                      turn,
-                      `Antigravity ACP halted this turn on a quota error (60s cooldown for this model pool — other pools are unaffected, switch models to continue immediately):\n${error.message}`,
-                      "quota_cooldown",
-                    )
-                    bridge.mirrorCompaction(s, turn)
+                if (isGlobalBreakerError(error.message)) {
+                  // Fatal/auth-level: trip the global breaker and tear the session down.
+                  bridge.tripCircuitBreaker(error.message, "global")
+                  void bridge.runStorageRemove(sessionID)
+                  bridge.intentionallyDisposed.add(proc)
+                  bridge.activeProcs.delete(proc)
+                  if (s.proc === proc) {
+                    s.proc = undefined
+                    s.acpSessionId = undefined
                   }
-                  return
+                  s.lastModelId = undefined
+                  s.settlingPrompt = undefined
+                  proc.killImmediate()
+                } else if (API_ERROR_ABORT_PATTERN.test(error.message)) {
+                  // Model-pool quota: trip only this turn's bucket and keep the live proc, session id and storage, so a
+                  // healthy pool resumes the same session.
+                  bridge.tripCircuitBreaker(error.message, quotaBucketForModel(s.lastModelId ?? modelID))
                 }
 
                 if (turn.flushTimer) {
