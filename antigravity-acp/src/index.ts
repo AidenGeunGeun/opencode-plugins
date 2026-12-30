@@ -217,6 +217,17 @@ export default Plugin.define({
         { providerID: ACP_PROVIDER_ID as any },
       )
 
+      // The message a step ended for can be withdrawn before OpenCode delivers it. Going idle would stop agy.
+      yield* ctx.session.hook("experimental.idle", (input) => {
+        if (!bridge.hasUnattendedTurn(input.sessionID)) return Effect.void
+        return ctx.session
+          .synthetic({
+            sessionID: input.sessionID,
+            text: "The user withdrew a message they had sent. Carry on with your current work.",
+          })
+          .pipe(Effect.orDie)
+      })
+
       // Avoid burning an ACP session/turn just to auto-title new threads
       yield* ctx.session.hook(
         "title",
@@ -245,6 +256,31 @@ export default Plugin.define({
               if (evt.type === "session.revert.committed") return Effect.sync(() => bridge.noteRevert(sid, evt.created))
               return bridge.hasSession(sid) ? Effect.promise(() => bridge.deleteSession(sid)) : Effect.void
             }),
+            Effect.catch(() => Effect.void),
+          ),
+      )
+
+      yield* Effect.forkScoped(
+        ctx.event
+          .subscribe({
+            types: [
+              "session.inbox.enqueued",
+              "session.inbox.delivery.changed",
+              "session.inbox.delivered",
+              "session.inbox.cancelled",
+            ],
+          })
+          .pipe(
+            Stream.runForEach(({ type, data }) =>
+              Effect.sync(() => {
+                // A queued message waits for the end of the turn, and a compaction or a move is no message.
+                const waiting =
+                  type === "session.inbox.enqueued"
+                    ? data.item.delivery === "steer" && (data.item.type === "user" || data.item.type === "synthetic")
+                    : type === "session.inbox.delivery.changed" && data.delivery === "steer"
+                bridge.noteWaitingInput(data.sessionID, data.inboxID, waiting)
+              }),
+            ),
             Effect.catch(() => Effect.void),
           ),
       )

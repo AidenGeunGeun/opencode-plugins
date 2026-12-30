@@ -503,6 +503,46 @@ describe("SessionBridgeManager native ACP tool results", () => {
     return { bridge, prompts, first, step, user, read, say, count: () => update({ sessionUpdate: "usage_update", used: 100 }), end: () => ended!({ stopReason: "end_turn" }) }
   }
 
+  test("a message sent while agy runs its own tools reaches it once the running tool ends", async () => {
+    const w = await workingTurn("waiting")
+    try {
+      w.read("a", "in_progress")
+      w.bridge.noteWaitingInput("waiting", "msg_1", true)
+      w.read("a", "completed")
+      expect((await w.first).at(-1)?.finishReason?.unified).toBe("tool-calls")
+      w.bridge.noteWaitingInput("waiting", "msg_1", false)
+      const next = w.step(w.user("read them all"), w.user("stop reading"))
+      while (w.prompts.length < 2) await Bun.sleep(1)
+      w.say("stopped")
+      w.count()
+      w.end()
+      expect((await next).filter((part) => part.type === "text-delta").map((part) => part.delta)).toEqual(["stopped"])
+      expect(w.prompts).toEqual(["read them all", "stop reading"])
+    } finally {
+      await w.bridge.disposeAll()
+    }
+  })
+
+  test("a turn whose waiting message was withdrawn is left unattended only while agy works on it", async () => {
+    const w = await workingTurn("withdrawn")
+    try {
+      w.read("a", "in_progress")
+      w.read("a", "completed")
+      expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeFalse()
+      w.bridge.noteWaitingInput("withdrawn", "msg_1", true)
+      await w.first
+      expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeTrue()
+      w.say("all read")
+      w.count()
+      w.end()
+      await Bun.sleep(1)
+      expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeFalse()
+      expect(w.prompts).toEqual(["read them all"])
+    } finally {
+      await w.bridge.disposeAll()
+    }
+  })
+
   test("agy's own error message fails the turn; a reply that quotes one does not", async () => {
     const quota = "\u26a0 Individual quota reached. RESOURCE_EXHAUSTED (code 429)"
     const quoting = await workingTurn("quoting")

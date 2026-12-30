@@ -184,6 +184,10 @@ interface ActiveTurn {
    * after its own error message, which is otherwise ordinary text in a prompt that ends with `end_turn`.
    */
   textCounted?: boolean
+  /** The current OpenCode step shows something. */
+  stepHasOutput?: boolean
+  /** The OpenCode step was ended to let a waiting message in, while agy keeps working on the turn. */
+  steppedAside?: boolean
   /** The oldest step of the live agy line that a primary turn's history showed; undefined for other requests. */
   oldestStep?: number
 }
@@ -253,6 +257,8 @@ interface BridgeSession {
   inputAfterStep?: boolean
   /** The user-role messages agy has been sent, kept because a reply cut before any output leaves no trace in the history. */
   sentUser?: SentUserMessages
+  /** Messages waiting in OpenCode's inbox for this session's next step. */
+  waitingInput?: Set<string>
   /** Text of a reply step cut by a cancel, which OpenCode shows but agy dropped; it goes with the next message. */
   cutReply?: string
   lastContextUsed?: number
@@ -644,6 +650,7 @@ export class SessionBridgeManager {
    */
   noteOtherModelTurn(sessionID: string, messages: ReadonlyArray<{ readonly id?: string }>): void {
     const s = this.sessions.get(sessionID)
+    if (s?.activeTurn?.steppedAside) void this.handleInterrupt(sessionID, "Another model took over")
     if (!s || s.otherModelAsked !== undefined) return
     const last = messages.at(-1)?.id
     // A tool result has no id to look for later.
@@ -1894,13 +1901,14 @@ export class SessionBridgeManager {
       })
     }
 
-    const finishReason: LanguageModelV3FinishReason = {
-      unified: "tool-calls",
-      raw: "tool_calls",
-    }
+    this.finishStep(s, turn)
+  }
+
+  /** Ends the OpenCode step but not the turn, which its next step carries on. */
+  private finishStep(s: BridgeSession, turn: ActiveTurn): void {
     this.emitPart(turn, {
       type: "finish",
-      finishReason,
+      finishReason: { unified: "tool-calls", raw: "tool_calls" },
       usage: buildUsage(undefined, s.lastContextUsed),
       providerMetadata: { [ACP_PROVIDER_ID]: { acp: true } },
     })
@@ -1919,6 +1927,44 @@ export class SessionBridgeManager {
     return ctrl
   }
 
+  noteWaitingInput(sessionID: string, inboxID: string, waiting: boolean): void {
+    const s = this.sessions.get(sessionID)
+    if (!s) return
+    s.waitingInput ??= new Set()
+    if (!waiting) {
+      s.waitingInput.delete(inboxID)
+      return
+    }
+    s.waitingInput.add(inboxID)
+    const turn = s.activeTurn
+    if (turn && !turn.openTextId && !turn.openReasoningId) this.stepAside(s, turn)
+  }
+
+  /**
+   * OpenCode delivers a waiting message between steps, but agy runs its own tools within one step. Ending that step
+   * lets the message in; the next one picks the turn up again and steers agy with it.
+   */
+  private stepAside(s: BridgeSession, turn: ActiveTurn): void {
+    if (!s.waitingInput?.size || !turn.controller || !turn.stepHasOutput || turn.promptSettled) return
+    if (turn.activeNativeTools.size > 0 || turn.pendingMcpCalls.size > 0) return
+    turn.steppedAside = true
+    this.closeOpenBlocks(turn)
+    this.finishStep(s, turn)
+  }
+
+  /**
+   * OpenCode is about to go idle. True when agy still works on a turn whose step ended for a message that has been
+   * withdrawn since, so the session needs another step to follow it.
+   */
+  hasUnattendedTurn(sessionID: string): boolean {
+    const s = this.sessions.get(sessionID)
+    const turn = s?.activeTurn
+    if (!s || !turn?.steppedAside) return false
+    if (!turn.promptSettled || turn.promptError) return true
+    this.finalizeTurnStop(s, turn)
+    return false
+  }
+
   private createBoundStream(
     s: BridgeSession,
     turn: ActiveTurn,
@@ -1930,6 +1976,7 @@ export class SessionBridgeManager {
       start: (controller) => {
         stepController = controller
         turn.controller = controller
+        turn.stepHasOutput = turn.bufferedParts.length > 0
         if (abortSignal) {
           const onAbort = () => {
             if (turn.controller === stepController) {
@@ -1955,6 +2002,7 @@ export class SessionBridgeManager {
   }
 
   private emitPart(turn: ActiveTurn, part: LanguageModelV3StreamPart): void {
+    turn.stepHasOutput = true
     if (turn.controller) {
       try {
         turn.controller.enqueue(part)
@@ -2035,7 +2083,10 @@ export class SessionBridgeManager {
       if (typeof update.used === "number" && Number.isFinite(update.used) && update.used >= 0) {
         s.lastContextUsed = update.used
       }
-      if (s.activeTurn) s.activeTurn.textCounted = true
+      if (s.activeTurn) {
+        s.activeTurn.textCounted = true
+        this.stepAside(s, s.activeTurn)
+      }
       return
     }
 
@@ -2176,6 +2227,7 @@ export class SessionBridgeManager {
         if (turn.pendingMcpCalls.size > 0) {
           this.tryFlushToolCalls(s, turn)
         }
+        this.stepAside(s, turn)
       }
     }
   }
@@ -2447,14 +2499,15 @@ export class SessionBridgeManager {
         }
         checkCurrent()
 
-        // Check if this is an OpenCode tool-result continuation step for an active ACP turn
+        // Check if this step continues an active ACP turn: with OpenCode's tool results, or after stepping aside
         const existingTurn = s.activeTurn
-        if (existingTurn && existingTurn.dispatchedCallIds.size > 0) {
+        if (existingTurn && (existingTurn.dispatchedCallIds.size > 0 || existingTurn.steppedAside)) {
           const matchedResults = extractToolResultsFromPrompt(
             options.prompt,
             existingTurn.dispatchedCallIds,
           )
-          if (matchedResults.size > 0) {
+          if (matchedResults.size > 0 || existingTurn.steppedAside) {
+            existingTurn.steppedAside = false
             existingTurn.oldestStep = oldestAgyStep(options.prompt, s.agyLine)
             const stream = bridge.createBoundStream(s, existingTurn, options.abortSignal, (controller) => {
               while (existingTurn.bufferedParts.length > 0) {
