@@ -400,6 +400,8 @@ export interface AcpProcessOptions {
   readonly sessionID?: string
   readonly binaryPath?: string
   readonly extraDirs?: readonly string[]
+  /** When agy compacts by itself: a token count (`400K`) or a share of the context window (`80%`). */
+  readonly autoCompact?: string
   readonly onUpdate?: (sessionId: string, update: AcpSessionUpdate) => void
   readonly onPermissionRequest?: (
     params: AcpPermissionRequestParams,
@@ -508,7 +510,11 @@ export function buildAgySpawnOptions(
   return {
     cwd: options.cwd,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { ...buildAgySpawnEnv(), ...(options.sessionID ? { OPENCODE_SESSION_ID: options.sessionID } : {}) },
+    env: {
+      ...buildAgySpawnEnv(),
+      ...(options.sessionID ? { OPENCODE_SESSION_ID: options.sessionID } : {}),
+      ...(options.autoCompact ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompact } : {}),
+    },
     detached: platform !== "win32",
     windowsHide: true,
   }

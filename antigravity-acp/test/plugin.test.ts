@@ -137,6 +137,11 @@ describe("buildAgySpawnOptions", () => {
     expect(opts.windowsHide).toBe(true)
     expect(opts.detached).toBe(true)
   })
+
+  test("tells agy when to compact", () => {
+    const opts = buildAgySpawnOptions({ cwd: "/tmp/acp-test-dir", autoCompact: "400K" })
+    expect(opts.env?.AGY_CLI_AUTO_COMPACT_OVERRIDE).toBe("400K")
+  })
 })
 
 describe("McpRelayServer", () => {

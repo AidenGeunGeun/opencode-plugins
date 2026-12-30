@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, FiberMap, Schema, Stream } from "effect"
-import type { AcpDiscoveredModel } from "./acp-client.js"
+import { AcpProcess, type AcpDiscoveredModel } from "./acp-client.js"
 import {
   ACP_PROVIDER_ID,
   buildAcpSystemAppend,
@@ -70,7 +70,9 @@ export default Plugin.define({
   effect: (ctx) =>
     Effect.gen(function* () {
       const bridgeGeneration = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+      const autoCompact = ctx.options?.autoCompact === undefined ? undefined : String(ctx.options.autoCompact)
       const bridge = new SessionBridgeManager(ctx, ctx.location.directory, {
+        createProc: (options) => new AcpProcess({ ...options, autoCompact }),
         onCatalogChanged: () => {
           Effect.runFork(ctx.provider.reload().pipe(Effect.catch(() => Effect.void)))
         },

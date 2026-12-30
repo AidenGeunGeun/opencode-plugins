@@ -183,6 +183,15 @@ The rendered text goes to the model, including any substituted values. Include o
 See the
 [generic example](examples/antigravity-acp-preamble.example.md).
 
+## Automatic compaction
+
+agy compacts long conversations by itself. To choose when, set `autoCompact` to a token count (`400K`) or a share of the
+context window (`80%`). It needs agy 1.5.32 or newer.
+
+```json
+{ "package": "/absolute/path/to/opencode-plugins/antigravity-acp", "options": { "autoCompact": "400K" } }
+```
+
 ## Debugging tool shapes
 
 Set `ANTIGRAVITY_ACP_DEBUG_TOOLS=1` to log native tool shapes as JSON Lines. The bridge attempts one write per exact
