@@ -46,9 +46,9 @@ This plugin follows the same official-harness architecture used by tools like **
 | :--- | :--- | :--- |
 | **Auth & headers** | Extracts OAuth tokens; spoofs IDE/API headers | None — spawns your local signed-in `agy acp` binary directly + official `authenticate` |
 | **Protocol** | Unofficial private HTTP API emulation | Official stdio JSON-RPC Agent Client Protocol (`agy acp --stdio --process-per-session`) |
-| **Prompt injection** | Raw outer-harness system prompts / tool schemas leak upstream | Instructions go through agy's official system-prompt extension; tool schemas are never injected |
+| **Prompt injection** | Raw outer-harness system prompts / tool schemas leak upstream | Instructions go through agy's official system-prompt extension; OpenCode's tools only through one MCP server |
 | **History replay** | Replays foreign model turns verbatim (incl. tool calls) | Cross-model switches replay the whole transcript (text, tool calls, results; no reasoning) in parts under agy's limit |
-| **429 / Quota error handling** | Often retries repeatedly in tight loops | Fail-fast circuit breaker halts on attempt #1 and trips a 60s persisted cooldown |
+| **429 / Quota error handling** | Often retries repeatedly in tight loops | The turn fails without a retry; a quota error also starts a 60s persisted cooldown |
 
 ---
 
@@ -63,7 +63,11 @@ This plugin follows the same official-harness architecture used by tools like **
   and tool results, sent as parts of up to 140 KB each because agy cuts a single message at about 190 KB, followed by
   the latest prompt. Reasoning stays with the model that produced it. A revert forks agy's conversation at the
   last step the history kept, and uses the handoff only when it cannot.
-- **`oc` relay:** attaches only the single `oc` MCP server (`execute`, `subagent`, etc.) without injecting tool schemas.
+- **`oc` relay:** attaches only the single `oc` MCP server (`execute`, `subagent`, etc.). `agy` loads its tools up front
+  through Google's `_meta.antigravity.eagerMcpServers` option (agy 1.5.26 or newer), so the model can call them without
+  reading each schema first.
+- **Messages while the model works:** a message sent during a turn reaches `agy` after the model reply or file tool that
+  is running, and `agy` reads it with its next model call.
 - **Native tool cards:** known `agy` tools use [OpenCode display names and fields](#native-tool-names); `agy` still
   runs them, except its command tool, which is always refused.
 - **Accurate token & context usage reporting:** tracks live `usage_update` context size and per-turn token usage
@@ -93,14 +97,15 @@ This plugin follows the same official-harness architecture used by tools like **
 2. **Instructions through agy's own extension:** OpenCode's `system` parts are cleared (`input.system = []`) for ACP
    models. The agent prompt and instruction entries go to agy on `session/new` / `session/resume` through its official
    system-prompt extension (`_meta.antigravity.systemPrompt.append`); later instruction updates go with the next
-   message. Tool schemas are never injected; the `input.tools` allowlist is kept only so relayed `oc` round-trips are
-   permitted. `session/prompt` carries the new user messages and attachments, with a transcript handoff when needed,
+   message. Tool schemas reach agy only through the `oc` MCP server; the `input.tools` allowlist is kept only so relayed
+   `oc` round-trips are permitted. `session/prompt` carries the new user messages and attachments, with a transcript handoff when needed,
    and a [preamble file](#optional-preamble), if you create one, on the first prompt.
 3. **Transcript handoff:** Cross-model switches carry over the transcript with tool calls and results, but not reasoning or tool
    schemas. Antigravity starts a clean native session after a switch.
-4. **Fail-fast attempt-1 circuit breaker:** Detects upstream API/quota errors (`RESOURCE_EXHAUSTED`, `code 429`,
-   `code 403`, `PERMISSION_DENIED`, `API error (attempt N)`), cancels/kills `agy acp` immediately, trips a persisted
-   60-second cooldown, and suppresses automatic replay after server restarts.
+4. **Failed turns fail, without a retry:** `agy` reports a provider or quota error as ordinary text. The bridge tells it
+   from a reply by the usage update that follows every reply but no error, records the turn as failed and vetoes
+   OpenCode's retries. A quota or access error (`RESOURCE_EXHAUSTED`, `code 429`, `code 403`, `PERMISSION_DENIED`) also
+   starts a persisted 60-second cooldown.
 5. **Clean plugin disable / reload:** Disposing mid-turn terminates the AI SDK stream cleanly without emitting retryable error chunks so OpenCode doesn't enter retry loops.
 
 ### Honest Risks to Know
@@ -146,14 +151,14 @@ that run on this provider. Unknown names with no recognized kind fall back to `a
 | `run_command`, `execute` | `execute` | `shell` | `CommandLine` → `command`, `Cwd` → `workdir` |
 | `read_file`, `view_file` | `read` | `read` | `Path` → `path` |
 | `write_to_file`, `write_file` | `edit` with `CodeContent` or `content` | `write` | `TargetFile` → `path`, `CodeContent` → `content` |
-| `edit_file`, `replace_file_content`, `multi_replace_file_content` | `edit` | `edit` | `Path` → `path`, `Target` → `oldString`, `Replacement` → `newString` |
+| `edit_file`, `replace_file_content`, `multi_replace_file_content` | `edit` | `edit` | `Path` → `path`, `Target` → `oldString`, `Replacement` → `newString`, alone or in `Edits` |
 | `grep_search`, `search` | `search` | `grep` | `Query` → `pattern`, `SearchPath` → `path` |
 | `find_by_name` | — | `glob` | `Pattern` → `pattern`, `SearchDirectory` → `path` |
 | `list_dir` | — | `list` | `DirectoryPath` → `path` |
 | `read_url_content` | `fetch` | `webfetch` | `Url` → `url` |
 | `search_web` | — | `websearch` | `query` → `query` |
 
-Names take precedence over fallback kinds. Multi-edit cards map the first replacement chunk. If any required field is
+Names take precedence over fallback kinds. An edit with several changes shows all of them in one card. If any required field is
 missing, the call falls back to `acp_<name>` with the raw input unchanged. Execution is unchanged.
 
 ### Add support for another agy tool
@@ -186,8 +191,8 @@ See the
 ## Updates and timers
 
 - The bridge starts agy with its automatic updates off. Run `agy update` when you want a new version.
-- agy's own `schedule` tool holds the turn open until the timer ends, and agy asks no permission for it. To send the model to
-  OpenCode's automations instead, refuse the tool with a
+- agy's own `schedule` tool holds the turn open until the timer ends, and agy asks no permission for it. To refuse the
+  tool, use a
   [hook](https://antigravity.google/docs/hooks) in `~/.gemini/config/hooks.json`:
 
   ```json
@@ -199,7 +204,7 @@ See the
           "hooks": [
             {
               "type": "command",
-              "command": "echo '{\"decision\":\"deny\",\"reason\":\"This timer would hold the turn open and block the user. Use an OpenCode automation: call execute from oc and look up tools.automation.create with search().\"}'"
+              "command": "echo '{\"decision\": \"deny\", \"reason\": \"This timer would hold the turn open and block the user. Commands and subagents you started through oc wake you when they finish, so end your turn instead of waiting. To wait for anything else, start a shell command from oc with background: true that exits once it is done. Only the orchestrator can schedule a later check, with tools.automation.create through execute.\"}'"
             }
           ]
         }
