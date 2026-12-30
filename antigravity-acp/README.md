@@ -183,6 +183,31 @@ The rendered text goes to the model, including any substituted values. Include o
 See the
 [generic example](examples/antigravity-acp-preamble.example.md).
 
+## Updates and timers
+
+- The bridge starts agy with its automatic updates off. Run `agy update` when you want a new version.
+- agy's own `schedule` tool holds the turn open until the timer ends, and agy asks no permission for it. To send the model to
+  OpenCode's automations instead, refuse the tool with a
+  [hook](https://antigravity.google/docs/hooks) in `~/.gemini/config/hooks.json`:
+
+  ```json
+  {
+    "opencode-timers": {
+      "PreToolUse": [
+        {
+          "matcher": "schedule",
+          "hooks": [
+            {
+              "type": "command",
+              "command": "echo '{\"decision\":\"deny\",\"reason\":\"This timer would hold the turn open and block the user. Use an OpenCode automation: call execute from oc and look up tools.automation.create with search().\"}'"
+            }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
 ## Automatic compaction
 
 agy compacts long conversations by itself. To choose when, set `autoCompact` to a token count (`400K`) or a share of the

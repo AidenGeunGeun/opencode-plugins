@@ -512,6 +512,8 @@ export function buildAgySpawnOptions(
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...buildAgySpawnEnv(),
+      // The bridge depends on how agy behaves, so a new version comes in only through `agy update`.
+      AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       ...(options.sessionID ? { OPENCODE_SESSION_ID: options.sessionID } : {}),
       ...(options.autoCompact ? { AGY_CLI_AUTO_COMPACT_OVERRIDE: options.autoCompact } : {}),
     },

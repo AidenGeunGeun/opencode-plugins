@@ -24,7 +24,11 @@ type AgyBucket = { id: string; remaining_fraction: number; reset_time?: string }
  * time and is left out.
  */
 export async function antigravity(binary: string): Promise<Window[]> {
-  const child = Bun.spawn([binary, "usage", "--json"], { stdout: "pipe", stderr: "ignore" })
+  const child = Bun.spawn([binary, "usage", "--json"], {
+    env: { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    stdout: "pipe",
+    stderr: "ignore",
+  })
   const timer = setTimeout(() => child.kill(), timeoutMs)
   try {
     const body = (await new Response(child.stdout).json()) as {
