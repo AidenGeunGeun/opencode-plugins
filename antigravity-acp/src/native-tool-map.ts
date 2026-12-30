@@ -11,7 +11,7 @@ interface ToolMapping {
   readonly kind?: string
   readonly kindRequiresField?: string
   readonly toolName: string
-  readonly firstChunk?: readonly string[]
+  readonly chunks?: readonly string[]
   readonly fields: Readonly<Record<string, FieldMapping>>
 }
 
@@ -42,7 +42,7 @@ const toolMappings: readonly ToolMapping[] = [
   },
   {
     names: ["edit_file", "replace_file_content", "multi_replace_file_content"], kind: "edit", toolName: "edit",
-    firstChunk: ["ReplacementChunks", "chunks"],
+    chunks: ["Edits", "ReplacementChunks", "chunks"],
     fields: {
       path: { aliases: ["TargetFile", "path"], required: true },
       oldString: { aliases: ["TargetContent", "old_string", "Target"], fromChunk: true, required: true },
@@ -119,12 +119,15 @@ export function mapNativeTool(name: string, kind: string | undefined, rawInput: 
         || args.string(...row.fields[row.kindRequiresField].aliases) !== undefined))
   if (!mapping) return legacy
 
-  const chunks = mapping.firstChunk && args.array(...mapping.firstChunk)
-  const replacement = chunks?.length ? fields(chunks[0]) : args
+  const listed = mapping.chunks && args.array(...mapping.chunks)
+  const chunks = listed?.length ? listed.map(fields) : [args]
   const input: Record<string, unknown> = {}
   for (const [key, spec] of Object.entries(mapping.fields)) {
-    const source = spec.fromChunk ? replacement : args
-    let value = spec.number ? source.number(...spec.aliases) : source.string(...spec.aliases)
+    let value: string | number | undefined = spec.number ? args.number(...spec.aliases) : args.string(...spec.aliases)
+    if (spec.fromChunk) {
+      const texts = chunks.map((chunk) => chunk.string(...spec.aliases))
+      value = texts.includes(undefined) ? undefined : texts.join("\n")
+    }
     if (spec.differenceFrom !== undefined) {
       const start = input[spec.differenceFrom]
       value = typeof value === "number" && typeof start === "number" && value > start
