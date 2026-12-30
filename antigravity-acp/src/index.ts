@@ -273,12 +273,19 @@ export default Plugin.define({
           .pipe(
             Stream.runForEach(({ type, data }) =>
               Effect.sync(() => {
-                // A queued message waits for the end of the turn, and a compaction or a move is no message.
-                const waiting =
+                // Compactions and moves share the inbox but are no messages. A delivery change doesn't say which it is.
+                const message =
                   type === "session.inbox.enqueued"
-                    ? data.item.delivery === "steer" && (data.item.type === "user" || data.item.type === "synthetic")
-                    : type === "session.inbox.delivery.changed" && data.delivery === "steer"
-                bridge.noteWaitingInput(data.sessionID, data.inboxID, waiting)
+                    ? data.item.type === "user" || data.item.type === "synthetic"
+                    : bridge.isWaitingInput(data.sessionID, data.inboxID)
+                if (!message) return
+                const delivery =
+                  type === "session.inbox.enqueued"
+                    ? data.item.delivery
+                    : type === "session.inbox.delivery.changed"
+                      ? data.delivery
+                      : undefined
+                bridge.noteWaitingInput(data.sessionID, data.inboxID, delivery)
               }),
             ),
             Effect.catch(() => Effect.void),

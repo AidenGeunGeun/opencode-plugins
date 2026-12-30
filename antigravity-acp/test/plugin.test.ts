@@ -507,10 +507,10 @@ describe("SessionBridgeManager native ACP tool results", () => {
     const w = await workingTurn("waiting")
     try {
       w.read("a", "in_progress")
-      w.bridge.noteWaitingInput("waiting", "msg_1", true)
+      w.bridge.noteWaitingInput("waiting", "msg_1", "steer")
       w.read("a", "completed")
       expect((await w.first).at(-1)?.finishReason?.unified).toBe("tool-calls")
-      w.bridge.noteWaitingInput("waiting", "msg_1", false)
+      w.bridge.noteWaitingInput("waiting", "msg_1")
       const next = w.step(w.user("read them all"), w.user("stop reading"))
       while (w.prompts.length < 2) await Bun.sleep(1)
       w.say("stopped")
@@ -523,20 +523,52 @@ describe("SessionBridgeManager native ACP tool results", () => {
     }
   })
 
-  test("a turn whose waiting message was withdrawn is left unattended only while agy works on it", async () => {
+  test("a turn whose waiting message was withdrawn goes on to its answer", async () => {
     const w = await workingTurn("withdrawn")
     try {
       w.read("a", "in_progress")
       w.read("a", "completed")
       expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeFalse()
-      w.bridge.noteWaitingInput("withdrawn", "msg_1", true)
+      w.bridge.noteWaitingInput("withdrawn", "msg_1", "steer")
       await w.first
       expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeTrue()
       w.say("all read")
       w.count()
       w.end()
       await Bun.sleep(1)
-      expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeFalse()
+      expect(w.bridge.hasUnattendedTurn("withdrawn")).toBeTrue()
+      const next = await w.step(w.user("read them all"))
+      expect(next.filter((part) => part.type === "text-delta").map((part) => part.delta)).toEqual(["all read"])
+    } finally {
+      await w.bridge.disposeAll()
+    }
+  })
+
+  test("a message sent after a finished reply gets in while agy holds the turn open", async () => {
+    const w = await workingTurn("held")
+    try {
+      w.say("started")
+      w.bridge.noteWaitingInput("held", "msg_queued", "queue")
+      w.count()
+      w.bridge.noteWaitingInput("held", "msg_1", "steer")
+      expect((await w.first).at(-1)?.finishReason?.unified).toBe("tool-calls")
+    } finally {
+      await w.bridge.disposeAll()
+    }
+  })
+
+  test("a failure between two steps is reported by the next one, without another prompt", async () => {
+    const w = await workingTurn("between")
+    try {
+      w.read("a", "in_progress")
+      w.read("a", "completed")
+      w.bridge.noteWaitingInput("between", "msg_1", "steer")
+      await w.first
+      w.say("\u26a0 Service Unavailable")
+      w.end()
+      await Bun.sleep(1)
+      const next = await w.step(w.user("read them all"), w.user("stop reading"))
+      expect(next.at(-1)?.error?.message).toBe("\u26a0 Service Unavailable")
       expect(w.prompts).toEqual(["read them all"])
     } finally {
       await w.bridge.disposeAll()

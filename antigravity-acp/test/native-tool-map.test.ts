@@ -72,7 +72,7 @@ test("an edit with several changes shows all of them", () => {
   expect(mapNativeTool("edit_file", "edit", {
     Path: "/repo/a",
     Edits: [{ Target: "a", Replacement: "b" }, { Target: "c", Replacement: "" }],
-  })).toEqual({ toolName: "edit", input: { path: "/repo/a", oldString: "a\nc", newString: "b\n" } })
+  })).toEqual({ toolName: "edit", input: { path: "/repo/a", oldString: "a\n…\nc", newString: "b\n…\n" } })
 })
 
 test("complete required fields omit raw input even with extra or partial optional fields", () => {

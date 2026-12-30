@@ -126,7 +126,8 @@ export function mapNativeTool(name: string, kind: string | undefined, rawInput: 
     let value: string | number | undefined = spec.number ? args.number(...spec.aliases) : args.string(...spec.aliases)
     if (spec.fromChunk) {
       const texts = chunks.map((chunk) => chunk.string(...spec.aliases))
-      value = texts.includes(undefined) ? undefined : texts.join("\n")
+      // The mark keeps apart changes that are apart in the file; without it a moved line would show no change.
+      value = texts.includes(undefined) ? undefined : texts.join("\n…\n")
     }
     if (spec.differenceFrom !== undefined) {
       const start = input[spec.differenceFrom]

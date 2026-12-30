@@ -257,8 +257,8 @@ interface BridgeSession {
   inputAfterStep?: boolean
   /** The user-role messages agy has been sent, kept because a reply cut before any output leaves no trace in the history. */
   sentUser?: SentUserMessages
-  /** Messages waiting in OpenCode's inbox for this session's next step. */
-  waitingInput?: Set<string>
+  /** Messages waiting in OpenCode's inbox: a `steer` for this session's next step, a `queue` for the end of its turn. */
+  waitingInput?: Map<string, "steer" | "queue">
   /** Text of a reply step cut by a cancel, which OpenCode shows but agy dropped; it goes with the next message. */
   cutReply?: string
   lastContextUsed?: number
@@ -1927,17 +1927,19 @@ export class SessionBridgeManager {
     return ctrl
   }
 
-  noteWaitingInput(sessionID: string, inboxID: string, waiting: boolean): void {
+  /** Records a message in OpenCode's inbox; without a `delivery` it has left. */
+  noteWaitingInput(sessionID: string, inboxID: string, delivery?: "steer" | "queue"): void {
     const s = this.sessions.get(sessionID)
     if (!s) return
-    s.waitingInput ??= new Set()
-    if (!waiting) {
-      s.waitingInput.delete(inboxID)
-      return
-    }
-    s.waitingInput.add(inboxID)
+    s.waitingInput ??= new Map()
+    if (delivery) s.waitingInput.set(inboxID, delivery)
+    else s.waitingInput.delete(inboxID)
     const turn = s.activeTurn
-    if (turn && !turn.openTextId && !turn.openReasoningId) this.stepAside(s, turn)
+    if (turn && !turn.openReasoningId && (!turn.openTextId || turn.textCounted)) this.stepAside(s, turn)
+  }
+
+  isWaitingInput(sessionID: string, inboxID: string): boolean {
+    return this.sessions.get(sessionID)?.waitingInput?.has(inboxID) ?? false
   }
 
   /**
@@ -1945,7 +1947,8 @@ export class SessionBridgeManager {
    * lets the message in; the next one picks the turn up again and steers agy with it.
    */
   private stepAside(s: BridgeSession, turn: ActiveTurn): void {
-    if (!s.waitingInput?.size || !turn.controller || !turn.stepHasOutput || turn.promptSettled) return
+    if (![...(s.waitingInput?.values() ?? [])].includes("steer")) return
+    if (!turn.controller || !turn.stepHasOutput || turn.promptSettled) return
     if (turn.activeNativeTools.size > 0 || turn.pendingMcpCalls.size > 0) return
     turn.steppedAside = true
     this.closeOpenBlocks(turn)
@@ -1953,14 +1956,14 @@ export class SessionBridgeManager {
   }
 
   /**
-   * OpenCode is about to go idle. True when agy still works on a turn whose step ended for a message that has been
-   * withdrawn since, so the session needs another step to follow it.
+   * OpenCode is about to go idle. True when a turn whose step ended for a message that has been withdrawn since has
+   * more to show, so the session needs another step to follow it.
    */
   hasUnattendedTurn(sessionID: string): boolean {
     const s = this.sessions.get(sessionID)
     const turn = s?.activeTurn
     if (!s || !turn?.steppedAside) return false
-    if (!turn.promptSettled || turn.promptError) return true
+    if (!turn.promptSettled || turn.promptError || turn.bufferedParts.length > 0) return true
     this.finalizeTurnStop(s, turn)
     return false
   }
@@ -2866,8 +2869,9 @@ export class SessionBridgeManager {
                   }
                 }
                 turn.pendingMcpCalls.clear()
+                // Between two steps the turn stays, for the next one to report the error.
+                if (!turn.controller) return
                 turn.dispatchedCallIds.clear()
-
                 bridge.finishControllerWithError(turn, error)
                 if (s.activeTurn === turn) s.activeTurn = undefined
               })
