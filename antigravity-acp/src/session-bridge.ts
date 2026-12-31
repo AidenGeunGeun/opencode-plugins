@@ -1979,7 +1979,7 @@ export class SessionBridgeManager {
       start: (controller) => {
         stepController = controller
         turn.controller = controller
-        turn.stepHasOutput = turn.bufferedParts.length > 0
+        turn.stepHasOutput = turn.bufferedParts.some(isVisiblePart)
         if (abortSignal) {
           const onAbort = () => {
             if (turn.controller === stepController) {
@@ -2005,7 +2005,7 @@ export class SessionBridgeManager {
   }
 
   private emitPart(turn: ActiveTurn, part: LanguageModelV3StreamPart): void {
-    turn.stepHasOutput = true
+    if (isVisiblePart(part)) turn.stepHasOutput = true
     if (turn.controller) {
       try {
         turn.controller.enqueue(part)
@@ -2888,3 +2888,8 @@ export class SessionBridgeManager {
 
 // agy cuts a message at about 190 KB (measured 2026-12-10).
 const HANDOFF_PART_BYTES = 140_000
+
+/** OpenCode answers a step without text or a tool with "no visible output" and asks again. */
+function isVisiblePart(part: LanguageModelV3StreamPart): boolean {
+  return part.type === "tool-call" || (part.type === "text-delta" && part.delta.trim() !== "")
+}

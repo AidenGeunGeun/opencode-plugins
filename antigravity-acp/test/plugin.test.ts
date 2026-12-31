@@ -500,7 +500,8 @@ describe("SessionBridgeManager native ACP tool results", () => {
     const read = (id: string, status: string) =>
       update({ sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: id, name: "read_file", kind: "read", status, rawInput: { Path: `/repo/${id}` } })
     const say = (text: string) => update({ sessionUpdate: "agent_message_chunk", messageId: `step-${text}`, content: { type: "text", text } })
-    return { bridge, prompts, first, step, user, read, say, count: () => update({ sessionUpdate: "usage_update", used: 100 }), end: () => ended!({ stopReason: "end_turn" }) }
+    const think = (text: string) => update({ sessionUpdate: "agent_thought_chunk", messageId: `step-${text}`, content: { type: "text", text } })
+    return { bridge, prompts, first, step, user, read, say, think, count: () => update({ sessionUpdate: "usage_update", used: 100 }), end: () => ended!({ stopReason: "end_turn" }) }
   }
 
   test("a message sent while agy runs its own tools reaches it once the running tool ends", async () => {
@@ -552,6 +553,22 @@ describe("SessionBridgeManager native ACP tool results", () => {
       w.count()
       w.bridge.noteWaitingInput("held", "msg_1", "steer")
       expect((await w.first).at(-1)?.finishReason?.unified).toBe("tool-calls")
+    } finally {
+      await w.bridge.disposeAll()
+    }
+  })
+
+  test("a message sent while agy only thinks waits for text, so no step ends empty", async () => {
+    const w = await workingTurn("thinking")
+    try {
+      w.think("Planning.")
+      w.bridge.noteWaitingInput("thinking", "msg_1", "steer")
+      w.count()
+      w.say("started")
+      w.count()
+      const step = await w.first
+      expect(step.filter((part) => part.type === "text-delta").map((part) => part.delta)).toEqual(["started"])
+      expect(step.at(-1)?.finishReason?.unified).toBe("tool-calls")
     } finally {
       await w.bridge.disposeAll()
     }
