@@ -66,7 +66,6 @@ module.exports = function quota(ctx) {
   ctx.AddComposerPill({
     id: "quota",
     order: 30,
-    draft: true,
     show(props) {
       const item = choice(props.directory)
       if (!item) return null
