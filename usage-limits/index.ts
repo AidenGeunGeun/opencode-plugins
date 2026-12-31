@@ -8,7 +8,8 @@ import { createTokens, summarize, type Names } from "./tokens"
 
 // Serves subscription quota to the Desktop composer over plugin RPC, so OAuth tokens never leave the server, and token
 // usage from the OpenCode database to the Desktop Settings page in `gui/settings.js`.
-// Codex and agy results are cached per provider, failures included, so each is asked at most once per interval.
+// OpenCode runs one instance per folder, but a quota belongs to the account, so all of them share the last figures in plugin
+// storage. Codex and agy are asked at most once per interval, failures included, and the last figures stay up meanwhile.
 const ttlMs = 5 * 60_000
 const isClaude = (providerID: string) => providerID === "anthropic" || providerID.startsWith("anthropic-")
 
@@ -20,7 +21,6 @@ const plugin = {
     const homes = parseHomes(context.options.codexHomes)
     const binary = typeof context.options.codex === "string" ? context.options.codex : "codex"
     const agy = typeof context.options.agy === "string" ? context.options.agy : "agy"
-    const cache = new Map<string, { at: number; value: Promise<Usage | null> }>()
     // OpenCode's data directory: the database, read only, and the token rollup under plugin storage.
     const data = path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode")
     const tokens = createTokens({
@@ -35,23 +35,33 @@ const plugin = {
       return null
     }
 
-    // The last quota each Claude account's responses reported. A window past its reset no longer describes the account.
-    const claude = async (providerID: string): Promise<Usage | null> => {
+    // The last figures of an account. A window past its reset no longer describes it.
+    const last = async (providerID: string): Promise<Usage | null> => {
       const usage = (await context.storage.get(providerID)) as Usage | undefined
       const windows = usage?.windows.filter((window) => window.resetsAt * 1000 > Date.now()) ?? []
       return usage && windows.length > 0 ? { ...usage, windows } : null
     }
 
-    const read = (providerID: string) => {
-      if (isClaude(providerID)) return claude(providerID)
-      const cached = cache.get(providerID)
-      if (cached && Date.now() - cached.at < ttlMs) return cached.value
-      const value = load(providerID).catch((error: unknown) => {
+    const refresh = async (providerID: string) => {
+      try {
+        const usage = await load(providerID)
+        if (usage) await context.storage.set(providerID, usage)
+      } catch (error) {
         console.warn(`usage-limits: ${providerID}: ${error instanceof Error ? error.message : String(error)}`)
-        return null
-      })
-      cache.set(providerID, { at: Date.now(), value })
-      return value
+      }
+    }
+
+    // Claude's figures come with its responses, below. The others are asked here.
+    const read = async (providerID: string) => {
+      const usage = await last(providerID)
+      if (isClaude(providerID)) return usage
+      const asked = `asked:${providerID}`
+      if (Date.now() - (((await context.storage.get(asked)) as number | undefined) ?? 0) < ttlMs) return usage
+      await context.storage.set(asked, Date.now())
+      const refreshed = refresh(providerID)
+      if (usage) return usage
+      await refreshed
+      return last(providerID)
     }
 
     const names = async (): Promise<Names> => {

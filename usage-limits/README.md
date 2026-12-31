@@ -2,7 +2,7 @@
 
 Serves remaining subscription quota to the Desktop composer through plugin RPC `usage-limits`, so OAuth
 tokens stay on the server. `list` returns every readable account; `read` takes one `providerID`. Codex and
-`agy` results are cached for five minutes, failures included.
+`agy` are asked at most once in five minutes, failures included. All folders and sessions share the last figures, which stay up while new ones load.
 
 - `anthropic` and any `anthropic-<n>` provider: the 5h and 7d headers that come with every Claude response, so
   it makes no requests of its own. The last values stay in plugin storage until their reset time. An account

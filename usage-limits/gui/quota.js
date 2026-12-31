@@ -17,7 +17,7 @@ module.exports = function quota(ctx) {
       const accounts = await load(Server, feed.scope).catch(() => feed.accounts)
       if (feed.poll !== poll) return
       feed.accounts = accounts
-      feed.poll = task.delay(300, () => refresh(feed))
+      feed.poll = task.delay(60, () => refresh(feed))
       changed.Fire()
     })
     feed.poll = poll
@@ -51,7 +51,8 @@ module.exports = function quota(ctx) {
     let feed = feeds.get(server)
     if (feed?.scope.directory !== directory) {
       if (feed) stop(feed)
-      feed = { scope: { server, directory }, accounts: [], wasDisconnected: feed?.wasDisconnected }
+      // The quota belongs to the account, so the pill keeps showing it while another folder loads.
+      feed = { scope: { server, directory }, accounts: feed?.accounts ?? [], wasDisconnected: feed?.wasDisconnected }
       feeds.set(server, feed)
       refresh(feed)
     }
@@ -106,7 +107,7 @@ async function load(server, scope) {
   const plugins = await server.RequestAsync("GET", "/api/plugin", undefined, scope)
   if (!plugins.ok) throw Error(`Plugin list: ${plugins.status}`)
   if (!Array.isArray(plugins.json?.data) || !plugins.json.data.some((p) =>
-    p?.id === "opencode-usage-limits" && p.state?.status === "active")) return []
+    p?.id === "opencode-usage-limits" && p.state?.status === "active")) throw Error("Quota: not loaded in this folder yet")
   const result = await server.RpcAsync("usage-limits", "list", {}, scope)
   if (!result.ok) throw Error(`Quota: ${result.status}`)
   const list = result.json?.output
