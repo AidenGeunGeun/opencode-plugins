@@ -240,6 +240,8 @@ interface BridgeSession {
   revertedAt?: number
   /** When agy was last sent a prompt. */
   promptSentAt?: number
+  /** When the session last had work for agy; `closeIdle` keeps it current while a turn runs. */
+  lastUsed: number
   requestID?: string
   setupProc?: AcpProcess
   activeHandoff?: Promise<void>
@@ -507,6 +509,8 @@ export class SessionBridgeManager {
   private compactions = new Map<string, { id: string; proc?: AcpProcess }>()
   private intentionallyDisposed = new WeakSet<AcpProcess>()
   private readonly mcpDeferMs: number
+  private readonly idleCloseMs: number
+  private readonly idleTimer: ReturnType<typeof setInterval>
   private readonly readPreamble: typeof readAcpPreamble
 
   constructor(
@@ -520,9 +524,14 @@ export class SessionBridgeManager {
       readonly readPreamble?: typeof readAcpPreamble
       /** How long a relayed call may run before agy is answered with a notice; tests shorten it. */
       readonly mcpDeferMs?: number
+      /** How long a session may have no work before its agy is closed; tests shorten it. */
+      readonly idleCloseMs?: number
     },
   ) {
     this.mcpDeferMs = options?.mcpDeferMs ?? 160_000
+    this.idleCloseMs = options?.idleCloseMs ?? 60 * 60_000
+    this.idleTimer = setInterval(() => this.closeIdle(), this.idleCloseMs / 60)
+    this.idleTimer.unref()
     this.onCatalogChanged = options?.onCatalogChanged
     this.discoverModelsFn = options?.discoverModels ?? ((cwd) => discoverAcpModels(cwd))
     this.createProcFn = options?.createProc ?? ((opts) => new AcpProcess(opts))
@@ -854,6 +863,7 @@ export class SessionBridgeManager {
         sessionID,
         cwd: this.defaultCwd,
         startGeneration: 0,
+        lastUsed: Date.now(),
       }
       this.sessions.set(sessionID, s)
     }
@@ -1010,6 +1020,7 @@ export class SessionBridgeManager {
       void this.stopExecution(sessionID, "Superseded", s.requestID)
     }
     s.requestID = crypto.randomUUID()
+    s.lastUsed = Date.now()
     return s.requestID
   }
 
@@ -1024,6 +1035,7 @@ export class SessionBridgeManager {
       const proc = s.setupProc
       s.setupProc = undefined
       if (s.proc === proc) s.proc = undefined
+      s.lastModelId = undefined
       this.intentionallyDisposed.add(proc)
       this.activeProcs.delete(proc)
       await proc.dispose()
@@ -1174,8 +1186,32 @@ export class SessionBridgeManager {
     }
   }
 
+  /**
+   * Closes the agy of a session that had no turn for `idleCloseMs`; the next message resumes the conversation in a new
+   * one. A turn stays open while a tool or a question waits for its result, and what a session started in the
+   * background runs in OpenCode, not in agy, so neither is cut off.
+   */
+  private closeIdle() {
+    for (const s of this.sessions.values()) {
+      if (s.activeTurn || s.startLock || s.setupProc || s.resetLock || s.settlingPrompt || s.activeHandoff)
+        s.lastUsed = Date.now()
+      const proc = s.proc
+      if (!proc || Date.now() - s.lastUsed < this.idleCloseMs) continue
+      this.intentionallyDisposed.add(proc)
+      this.activeProcs.delete(proc)
+      s.proc = undefined
+      s.lastModelId = undefined
+      // A message that arrives now waits until the old agy has let go of the conversation.
+      const closed = proc.dispose().finally(() => {
+        if (s.resetLock === closed) s.resetLock = undefined
+      })
+      s.resetLock = closed
+    }
+  }
+
   async disposeAll(): Promise<void> {
     this.disposed = true
+    clearInterval(this.idleTimer)
     const snapshot = [...this.sessions.values()]
     for (const s of snapshot) {
       if (s.activeTurn) {
@@ -1469,20 +1505,24 @@ export class SessionBridgeManager {
           return
         }
         s.proc = proc
-        s.acpSessionId = resumedSessionId ?? String(res.sessionId)
-        s.agyLine = s.acpSessionId
-        s.cutReply = undefined
-        s.lastStep = undefined
-        s.inputAfterStep = !freshSession
-        if (!freshSession && deliveredPreambleId === undefined) {
-          // Pre-upgrade resume: sessions stored before the preamble marker
-          // existed have an id but no marker, and already own history — treat
-          // the preamble as delivered instead of injecting it mid-conversation.
-          s.pendingPreambleSessionId = undefined
-          await this.runPreambleDeliveredSet(s.sessionID, s.acpSessionId)
-        } else {
-          s.pendingPreambleSessionId =
-            freshSession || deliveredPreambleId !== s.acpSessionId ? s.acpSessionId : undefined
+        const attached = resumedSessionId ?? String(res.sessionId)
+        // After an idle close the bridge still knows where this conversation stands.
+        if (s.acpSessionId !== attached) {
+          s.acpSessionId = attached
+          s.agyLine = s.acpSessionId
+          s.cutReply = undefined
+          s.lastStep = undefined
+          s.inputAfterStep = !freshSession
+          if (!freshSession && deliveredPreambleId === undefined) {
+            // Pre-upgrade resume: sessions stored before the preamble marker
+            // existed have an id but no marker, and already own history — treat
+            // the preamble as delivered instead of injecting it mid-conversation.
+            s.pendingPreambleSessionId = undefined
+            await this.runPreambleDeliveredSet(s.sessionID, s.acpSessionId)
+          } else {
+            s.pendingPreambleSessionId =
+              freshSession || deliveredPreambleId !== s.acpSessionId ? s.acpSessionId : undefined
+          }
         }
         s.acpToolsSignature = signature
         await this.runStorageSet(s.sessionID, s.acpSessionId)

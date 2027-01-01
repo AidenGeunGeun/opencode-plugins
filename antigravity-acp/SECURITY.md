@@ -4,7 +4,7 @@
 
 `opencode-antigravity-acp` runs entirely locally on your machine:
 
-- **Stdio child process:** Spawns Google's official `agy acp --stdio --process-per-session` binary as the current user.
+- **Stdio child process:** Spawns Google's official `agy acp --stdio` binary as the current user.
 - **Loopback MCP relay:** Binds an ephemeral TCP port strictly on `127.0.0.1` only while an ACP session is active, protected by a per-process 24-byte random `Authorization: Bearer <token>` header.
 - **Prompt boundary sanitization:** Strips internal OpenCode control signatures (`tools.opencode.*`, `session_move`) before forwarding context or tool schemas.
 

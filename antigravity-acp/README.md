@@ -9,9 +9,8 @@ Use your **Antigravity subscription models** inside **OpenCode Desktop & CLI** t
 
 ## Terms of Service & Compliance — Read First
 
-This plugin drives **only** the official local `agy acp --stdio --process-per-session` Agent Client Protocol server
-installed by Google. It never extracts OAuth tokens, never spoofs IDE/API headers, and never replays private HTTP
-endpoints.
+This plugin drives **only** the official local `agy acp --stdio` Agent Client Protocol server installed by Google. It
+never extracts OAuth tokens, never spoofs IDE/API headers, and never replays private HTTP endpoints.
 
 - Antigravity Terms: https://antigravity.google/terms
 - Why third-party clients are restricted: https://antigravity.google/docs/faq#why-cant-i-use-third-party-software-such-as-claude-code-openclaw-or-opencode-with-my-antigravity-login
@@ -45,7 +44,7 @@ This plugin follows the same official-harness architecture used by tools like **
 | Aspect | OAuth / Proxy Plugins | `opencode-antigravity-acp` |
 | :--- | :--- | :--- |
 | **Auth & headers** | Extracts OAuth tokens; spoofs IDE/API headers | None — spawns your local signed-in `agy acp` binary directly + official `authenticate` |
-| **Protocol** | Unofficial private HTTP API emulation | Official stdio JSON-RPC Agent Client Protocol (`agy acp --stdio --process-per-session`) |
+| **Protocol** | Unofficial private HTTP API emulation | Official stdio JSON-RPC Agent Client Protocol (`agy acp --stdio`) |
 | **Prompt injection** | Raw outer-harness system prompts / tool schemas leak upstream | Instructions go through agy's official system-prompt extension; OpenCode's tools only through one MCP server |
 | **History replay** | Replays foreign model turns verbatim (incl. tool calls) | Cross-model switches replay the whole transcript (text, tool calls, results; no reasoning) in parts under agy's limit |
 | **429 / Quota error handling** | Often retries repeatedly in tight loops | The turn fails without a retry; a quota error also starts a 60s persisted cooldown |
@@ -73,7 +72,10 @@ This plugin follows the same official-harness architecture used by tools like **
 - **Accurate token & context usage reporting:** tracks live `usage_update` context size and per-turn token usage
   (preserving usage on interrupts and isolating turns cleanly).
 - **Robust process & session lifecycle:** process-group teardown, stdio guards, prompt deadlines and `AbortSignal`
-  cancellation, plus session-scoped cleanup when OpenCode sessions are deleted.
+  cancellation, plus session-scoped cleanup when OpenCode sessions are deleted. Each session has one `agy` process of
+  about 150 MB, because sessions in a shared one
+  [see each other's project rules](https://github.com/google-antigravity/antigravity-cli/issues/2302). It closes after an
+  hour without a turn, and the next message resumes the conversation in a new one.
 - **Explicit ACP `authenticate()` + oauth env scrub:** after `initialize`, the bridge calls official `authenticate`
   (`oauth-personal` by default, `gemini-api-key` when `GEMINI_API_KEY` is set, or `ANTIGRAVITY_ACP_AUTH_METHOD`
   override), ignoring benign already-authenticated errors. When spawning `agy acp` for `oauth-personal`, ambient

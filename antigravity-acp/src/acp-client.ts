@@ -538,7 +538,9 @@ export class AcpProcess {
   private appendsSystemPrompt = false
 
   constructor(private readonly options: AcpProcessOptions) {
-    const args = ["acp", "--stdio", "--process-per-session"]
+    // One process serves one session: sessions that share a process see each other's workspace rules and skills
+    // (google-antigravity/antigravity-cli#2302). `--process-per-session` would add two more processes to each.
+    const args = ["acp", "--stdio"]
     for (const dir of options.extraDirs ?? []) {
       if (dir) args.push("--add-dir", dir)
     }

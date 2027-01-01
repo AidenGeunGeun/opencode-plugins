@@ -468,6 +468,53 @@ describe("SessionBridgeManager native ACP tool results", () => {
     }
   })
 
+  test("agy closes after an idle stretch but not during a long turn, and the next message resumes the conversation", async () => {
+    const ops: string[] = []
+    let end!: () => void
+    const bridge = new SessionBridgeManager(makeMockCtx(), "/tmp/acp-test-dir", {
+      idleCloseMs: 50,
+      createProc: () => ({
+        isClosed: false,
+        initialize: async () => ({}),
+        authenticate: async () => ({}),
+        newSession: async () => (ops.push("new"), { sessionId: "acp-idle" }),
+        resumeSession: async ({ sessionId }: { sessionId: string }) => (ops.push(`resume ${sessionId}`), { sessionId }),
+        setModel: async () => {},
+        setMode: async () => {},
+        notifyCancel: () => {},
+        dispose: async () => {
+          ops.push("closing")
+          await Bun.sleep(20)
+          ops.push("closed")
+        },
+        prompt: (_: string, blocks: any[]) => {
+          ops.push(blocks.map((block) => block.text).join())
+          return new Promise((resolve) => { end = () => resolve({ stopReason: "end_turn" }) })
+        },
+      } as any),
+    })
+    const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] })
+    const reply = { role: "assistant", content: [{ type: "text", text: "ok", providerOptions: { [ACP_PROVIDER_ID]: { acp: true } } }] }
+    const turn = async (...prompt: unknown[]) => readAllParts((await bridge.createLanguageModel("gemini-4-neon").doStream({
+      prompt, headers: { "x-opencode-session-id": "idle", "x-opencode-request-kind": "primary" },
+    } as any)).stream)
+    try {
+      const first = turn(user("run the experiment"))
+      await Bun.sleep(150)
+      expect(ops).toEqual(["new", "run the experiment"])
+      end()
+      await first
+      await waitFor(() => ops.includes("closing"))
+      const second = turn(user("run the experiment"), reply, user("it finished"))
+      await waitFor(() => ops.includes("it finished"))
+      end()
+      await second
+      expect(ops).toEqual(["new", "run the experiment", "closing", "closed", "resume acp-idle", "it finished"])
+    } finally {
+      await bridge.disposeAll()
+    }
+  })
+
   // agy works on its own tools until the test ends its prompt.
   async function workingTurn(sessionID: string) {
     const prompts: string[] = []
@@ -1011,7 +1058,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
 
   // agy numbers input and output steps in one sequence and marks its output chunks with them; a fork keeps the
   // turn holding the step it is given.
-  const revertHarness = (fork?: (from: string, step: string) => string) => {
+  const revertHarness = (fork?: (from: string, step: string) => string, idleCloseMs?: number) => {
     const prompts: Array<{ id: string; blocks: any[] }> = []
     const ops: string[] = []
     const modes: string[] = []
@@ -1020,6 +1067,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
     const ctx = makeMockCtx()
     const start = () =>
       new SessionBridgeManager(ctx, "/tmp/acp-test-dir", {
+        idleCloseMs,
         createProc: ({ onUpdate }) => ({
           isClosed: false,
           initialize: async () => ({}),
@@ -1045,7 +1093,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
           setModel: async () => {},
           setMode: async (id: string, mode: string) => void modes.push(`${id} ${mode}`),
           notifyCancel: () => {},
-          dispose: async () => {},
+          dispose: async () => void h.disposed++,
           prompt: async (id: string, blocks: any[]) => {
             prompts.push({ id, blocks })
             const next = (steps.get(id) ?? 0) + 2
@@ -1062,6 +1110,7 @@ describe("SessionBridgeManager native ACP tool results", () => {
       prompts,
       ops,
       modes,
+      disposed: 0,
       resumeError: undefined as Error | undefined,
       // Sends the history and returns it with agy's reply as OpenCode stores and replays it.
       send: async (prompt: any[]) => {
@@ -1113,6 +1162,26 @@ describe("SessionBridgeManager native ACP tool results", () => {
         ["acp-2", ["remember BRAVO"]],
       ])
       expect(resent.at(-1).content[0].providerOptions["antigravity-acp"].agyStep).toEqual({ line: "acp-1", id: "step-3" })
+    } finally {
+      await h.bridge.disposeAll()
+    }
+  })
+
+  test("a revert after an idle close forks a conversation that was forked before", async () => {
+    const h = revertHarness((from, step) => `${from}-${step}`, 60)
+    try {
+      const one = await h.send([revertUser("remember ALPHA")])
+      await h.send([...one, revertUser("write a poem")])
+      h.revert()
+      await h.send([...one, revertUser("write a haiku")])
+      await waitFor(() => h.disposed === 1)
+      h.revert()
+      await h.send([...one, revertUser("write a limerick")])
+      expect(h.ops.slice(-3)).toEqual([
+        "resume acp-1-step-1",
+        "fork acp-1-step-1 at step-1",
+        "close acp-1-step-1",
+      ])
     } finally {
       await h.bridge.disposeAll()
     }
