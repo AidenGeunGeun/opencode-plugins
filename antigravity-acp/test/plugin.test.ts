@@ -1684,10 +1684,15 @@ describe("History sanitizer & cross-model context handoff", () => {
     ].join("\n")
     const append = buildAcpSystemAppend(undefined, [
       { metadata: { experimental: { instructions: [{ key: "core/codemode", text: codemode }] } } },
-    ])
+    ], true)
     expect(append).toStartWith(
       "## Code Mode tools (call only inside `execute`)\n\n- github (1 tool)\n  - tools.github.search({ q: string }): Promise<unknown>\n\n",
     )
+  })
+
+  test("commands go through `execute` when full Code Mode moves `shell` into it", () => {
+    expect(buildAcpSystemAppend(undefined, [], true)).toContain("Run every command with `shell` from `oc`")
+    expect(buildAcpSystemAppend(undefined, [], false)).toContain("Run every command with `tools.shell` inside `execute` from `oc`")
   })
 
   test("stripUnsafeInternalLines drops internal control lines and API errors are recognised", () => {

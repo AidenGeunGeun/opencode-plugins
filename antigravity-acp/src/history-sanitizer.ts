@@ -672,11 +672,12 @@ export function stripInternalOpencodeNamespace(codemodeText: string): string {
     .trim()
 }
 
-const OPENCODE_BRIDGE_NOTE = `# OpenCode bridge
+// With full Code Mode, `shell` isn't a tool of its own any more but a call inside `execute`.
+const bridgeNote = (directShell: boolean) => `# OpenCode bridge
 
-You are running inside OpenCode. Its tools (\`shell\`, \`subagent\`, \`skill\`, \`execute\` and others) are on the MCP server \`oc\`; wherever these instructions name an OpenCode tool, call it there. Read, search and edit files with your own tools.
+You are running inside OpenCode. Its tools (${directShell ? "`shell`, " : ""}\`subagent\`, \`skill\`, \`execute\` and others) are on the MCP server \`oc\`; wherever these instructions name an OpenCode tool, call it there. Read, search and edit files with your own tools${directShell ? "" : ", or inside an `execute` script that does several steps at once"}.
 
-- Run every command with \`shell\` from \`oc\`, never with your built-in command tool, which is refused here. Only a command run there can move to the background, report back when it finishes, and be seen and stopped by the user.
+- Run every command with ${directShell ? "`shell` from `oc`" : "`tools.shell` inside `execute` from `oc`"}, never with your built-in command tool, which is refused here. Only a command run there can move to the background, report back when it finishes, and be seen and stopped by the user.
 - Delegate only with \`subagent\` from \`oc\`, never with your built-in subagent, swarm or workflow tools: work started there runs outside OpenCode, where the user can neither see nor steer it.
 - \`subagent\` returns at once while the subagent works in the background. Keep working or end your turn; do not wait or poll.
 - Load a skill with \`skill\` from \`oc\` by its ID, never by reading its SKILL.md: the tool also lists the skill's directory and files, and shows the user which skill is in use.
@@ -690,7 +691,11 @@ const SUPPLIED_BY_AGY = new Set(["core/date", "core/environment"])
  * The text appended to agy's system prompt: what OpenCode would have told its own model, the agent's prompt and
  * every instruction entry, as OpenCode's own agent-process provider forwards them.
  */
-export function buildAcpSystemAppend(agentSystem: string | undefined, systemParts: ReadonlyArray<any>): string {
+export function buildAcpSystemAppend(
+  agentSystem: string | undefined,
+  systemParts: ReadonlyArray<any>,
+  directShell: boolean,
+): string {
   const entries: Array<{ key: string; text: string }> = systemParts.flatMap(
     (part) => part?.metadata?.experimental?.instructions ?? [],
   )
@@ -699,7 +704,7 @@ export function buildAcpSystemAppend(agentSystem: string | undefined, systemPart
     ...entries
       .filter((entry) => !SUPPLIED_BY_AGY.has(entry.key))
       .map((entry) => (entry.key === "core/codemode" ? stripInternalOpencodeNamespace(entry.text) : entry.text)),
-    OPENCODE_BRIDGE_NOTE,
+    bridgeNote(directShell),
   ]
     .filter((text) => text?.trim())
     .join("\n\n")

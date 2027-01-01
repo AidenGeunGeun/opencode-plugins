@@ -140,7 +140,7 @@ export default Plugin.define({
               Effect.catch(() => Effect.succeed(undefined)),
             )
             bridge.updateContextSnapshot(input.sessionID, {
-              systemText: buildAcpSystemAppend(agentSystem, input.system),
+              systemText: buildAcpSystemAppend(agentSystem, input.system, "shell" in input.tools),
               agent: input.agent,
               tools: input.tools,
             })
